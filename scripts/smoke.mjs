@@ -16,5 +16,5 @@ for (let attempt = 1; attempt <= 3; attempt++) {
   console.log(`Model check ${attempt}: ${model?.code || health.status}`);
   if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 65000));
 }
-assert(model?.ok, `The AI model does not answer (${model?.code}). Check AKUN_AI_CUSTOM_* in Cloudflare and the model router.`);
+assert(model?.ok, `The AI model does not answer (${model?.code}). Check AKUN_AI_CUSTOM_* on ${origin} and the model router.`);
 console.log('The AI model answers.');
