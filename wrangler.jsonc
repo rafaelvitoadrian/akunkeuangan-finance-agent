@@ -9,13 +9,16 @@
   "minify": true,
   "define": { "process.env.MASTRA_TELEMETRY_DISABLED": "\"true\"" },
   "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "triggers": { "crons": ["20 19 * * *"] },
   "vars": {
     "AGENT_ENABLED": "true",
     "AGENT_DIAGNOSTICS": "true",
     "MASTRA_TELEMETRY_DISABLED": "true",
     "AGENT_TIMEZONE": "Asia/Jakarta",
     "AGENT_ALLOWED_BACKENDS": "https://dev-ifintrack.rafaelvito.online,https://api-ifintrack.rafaelvito.online",
-    "AGENT_ALLOWED_ORIGINS": "https://fintrack-new-gen.pages.dev,http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000,https://akunkeuangan.rafaelvito.online,https://akunkeuangan-web-react.bloksbgt.workers.dev,http://192.168.100.210:9090",
+    "AGENT_ALLOWED_ORIGINS": "https://fintrack.rafaelvito.online,https://fintrack-new-gen.pages.dev",
+    "AGENT_DAILY_MESSAGES": "200",
+    "AGENT_RETENTION_DAYS": "365",
     "AKUN_AI_PROVIDER": "custom"
   },
   "d1_databases": [{

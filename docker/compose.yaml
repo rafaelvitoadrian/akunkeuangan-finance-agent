@@ -1,0 +1,47 @@
+# Tebby di server sendiri. Salin file ini dan .env.example (sebagai .env) ke
+# satu folder, isi .env, lalu jalankan: docker compose up -d
+name: tebby
+services:
+  tebby:
+    image: ghcr.io/rafaelvitoadrian/akunkeuangan-finance-agent:${TEBBY_VERSION:-latest}
+    environment:
+      AKUN_AI_PROVIDER: custom
+      AKUN_AI_CUSTOM_BASE__URL: ${AKUN_AI_CUSTOM_BASE__URL:?Isi AKUN_AI_CUSTOM_BASE__URL di file .env}
+      AKUN_AI_CUSTOM_API__KEY: ${AKUN_AI_CUSTOM_API__KEY:?Isi AKUN_AI_CUSTOM_API__KEY di file .env}
+      AKUN_AI_CUSTOM_MODEL: ${AKUN_AI_CUSTOM_MODEL:?Isi AKUN_AI_CUSTOM_MODEL di file .env}
+      AGENT_ALLOWED_BACKENDS: ${AGENT_ALLOWED_BACKENDS:?Isi AGENT_ALLOWED_BACKENDS di file .env}
+      AGENT_ALLOWED_ORIGINS: ${AGENT_ALLOWED_ORIGINS:-}
+      AGENT_FALLBACK_MODEL: ${AGENT_FALLBACK_MODEL:-}
+      AGENT_FALLBACK_BASE_URL: ${AGENT_FALLBACK_BASE_URL:-}
+      AGENT_FALLBACK_API_KEY: ${AGENT_FALLBACK_API_KEY:-}
+      AGENT_VISION_MODEL: ${AGENT_VISION_MODEL:-}
+      AGENT_ATTACHMENT_SCAN_URL: ${AGENT_ATTACHMENT_SCAN_URL:-}
+      AGENT_ATTACHMENT_SCAN_KEY: ${AGENT_ATTACHMENT_SCAN_KEY:-}
+      AGENT_DAILY_MESSAGES: ${AGENT_DAILY_MESSAGES:-200}
+      AGENT_RETENTION_DAYS: ${AGENT_RETENTION_DAYS:-365}
+      AGENT_MAX_ACCOUNTS: ${AGENT_MAX_ACCOUNTS:-200}
+      AGENT_TIMEZONE: ${AGENT_TIMEZONE:-Asia/Jakarta}
+      AGENT_DIAGNOSTICS: ${AGENT_DIAGNOSTICS:-true}
+    ports:
+      # Hanya dari server itu sendiri; pasang HTTPS (Caddy/Nginx) di depannya.
+      - "${TEBBY_BIND:-127.0.0.1}:${TEBBY_PORT:-4111}:4111"
+    volumes:
+      - tebby-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+volumes:
+  tebby-data:

@@ -1,11 +1,8 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import mcp from "../vendor/mcp.js";
-import {
-  hasPermission,
-  permissionIndex,
-  toolMenu,
-} from "../vendor/src/utils/permissions.js";
+import { hasPermission, toolMenu } from "../vendor/src/utils/permissions.js";
+import { readPermissions } from "./access.js";
 import { AgentError } from "./errors.js";
 import type { FinanceSession } from "./financial-tracker.js";
 import { boundedJson } from "./security.js";
@@ -67,23 +64,109 @@ const change = z.discriminatedUnion("tool", [
   }),
 ]);
 type Change = z.output<typeof change>;
+const tools = [
+  "create_account",
+  "update_account",
+  "create_category",
+  "update_category",
+  "create_transaction",
+  "update_transaction",
+] as const;
+// Deliberately lenient: models often fill every field with a placeholder. The
+// strict schema above runs after the fields that do not belong are removed.
 const proposalInput = z.strictObject({
-  tool: z.enum([
-    "create_account",
-    "update_account",
-    "create_category",
-    "update_category",
-    "create_transaction",
-    "update_transaction",
-  ]),
-  arguments: z.strictObject({
-    ...z.object(txn).partial().shape,
-    accountId: id.optional(),
-    transactionId: id.optional(),
-    accountType: z.number().int().min(0).max(999).optional(),
-    externalReference: z.string().trim().max(200).optional(),
+  tool: z.enum(tools),
+  arguments: z.object({
+    accountId: z
+      .number()
+      .int()
+      .nullable()
+      .optional()
+      .describe("ID rekening; wajib untuk semua kecuali create_account"),
+    categoryId: z
+      .number()
+      .int()
+      .nullable()
+      .optional()
+      .describe("Wajib untuk update_category; opsional untuk transaksi"),
+    transactionId: z
+      .number()
+      .int()
+      .nullable()
+      .optional()
+      .describe("Wajib untuk update_transaction"),
+    name: z.string().nullable().optional().describe("Nama yang disimpan"),
+    description: z.string().nullable().optional().describe("Keterangan"),
+    amount: z.number().nullable().optional().describe("Nominal transaksi"),
+    type: z
+      .number()
+      .int()
+      .nullable()
+      .optional()
+      .describe("Kategori/transaksi: 1=pemasukan, 2=pengeluaran"),
+    date: z
+      .string()
+      .nullable()
+      .optional()
+      .describe("Waktu transaksi YYYY-MM-DDTHH:mm:ss"),
+    accountType: z
+      .number()
+      .int()
+      .nullable()
+      .optional()
+      .describe("Hanya create_account; biarkan kosong bila tidak disebut"),
+    externalReference: z.string().nullable().optional(),
   }),
 });
+
+const fieldNames: Record<string, string> = {
+  accountId: "accountId (rekening, dari find_accounts)",
+  categoryId: "categoryId (kategori, dari list_categories)",
+  transactionId: "transactionId (transaksi, dari list_transactions)",
+  name: "name (nama, 1-120 karakter)",
+  description: "description (keterangan, maksimal 2.000 karakter)",
+  amount: "amount (nominal, angka tidak negatif)",
+  type: "type (1=pemasukan, 2=pengeluaran)",
+  date: "date (waktu transaksi, YYYY-MM-DDTHH:mm:ss)",
+  accountType: "accountType (jenis rekening, 0-999)",
+  externalReference: "externalReference (maksimal 200 karakter)",
+};
+
+/** Keeps the fields the chosen change uses, or names the ones to correct. */
+export function parseChange(input: z.output<typeof proposalInput>) {
+  const definition = change.options.find(
+    (option) => option.shape.tool.value === input.tool,
+  )!;
+  const allowed = definition.shape.arguments.shape as Record<string, unknown>;
+  const kept: Record<string, unknown> = {};
+  const ignored: string[] = [];
+  for (const [key, value] of Object.entries(input.arguments)) {
+    const placeholder =
+      value === undefined ||
+      // null removes the category of an existing transaction.
+      (value === null &&
+        !(key === "categoryId" && input.tool === "update_transaction")) ||
+      (value === 0 && key.endsWith("Id")) ||
+      (typeof value === "string" && !value.trim() && key !== "description");
+    if (placeholder) continue;
+    if (key in allowed) kept[key] = value;
+    else ignored.push(key);
+  }
+  const parsed = change.safeParse({ tool: input.tool, arguments: kept });
+  if (!parsed.success) {
+    const fields = [
+      ...new Set(parsed.error.issues.map(({ path }) => String(path[1] ?? ""))),
+    ].filter((field) => field in fieldNames);
+    throw new AgentError(
+      422,
+      "CHANGE_INVALID",
+      `Usulan ${input.tool} belum sesuai. Lengkapi atau perbaiki: ${
+        fields.map((field) => fieldNames[field]).join("; ") || "isi usulan"
+      }.`,
+    );
+  }
+  return { change: parsed.data, ignored };
+}
 type Status =
   "pending" | "applying" | "applied" | "declined" | "unknown" | "expired";
 type Key = { id: string; resource: string; threadId: string };
@@ -93,14 +176,23 @@ type Proposal = Key & {
   expiresAt: number;
   status: Status;
   continuationStarted?: boolean;
+  /** Why the server refused to save the change. */
+  reason?: string;
 };
 
 export interface FinanceActionStore {
   put(proposal: Proposal): Promise<void>;
   get(key: Key): Promise<Proposal | null>;
-  transition(key: Key, from: Status, to: Status): Promise<boolean>;
+  transition(
+    key: Key,
+    from: Status,
+    to: Status,
+    reason?: string,
+  ): Promise<boolean>;
   claimContinuation(key: Key): Promise<boolean>;
   deleteThread(resource: string, threadId: string): Promise<void>;
+  /** Deletes every proposal that expired before the given time. */
+  prune(before: number): Promise<void>;
 }
 
 export function localFinanceActions(): FinanceActionStore {
@@ -122,16 +214,18 @@ export function localFinanceActions(): FinanceActionStore {
         }
       }
     },
-    async put(proposal) {
+    async prune(before) {
       for (const item of records.values()) {
-        if (item.expiresAt < Date.now() - 86_400_000) records.delete(item.id);
+        if (item.expiresAt < before) records.delete(item.id);
       }
+    },
+    async put(proposal) {
       records.set(proposal.id, proposal);
     },
     async get(key) {
       return get(key);
     },
-    async transition(key, from, to) {
+    async transition(key, from, to, reason) {
       const proposal = get(key);
       if (
         proposal?.status !== from ||
@@ -140,7 +234,7 @@ export function localFinanceActions(): FinanceActionStore {
           proposal.expiresAt <= Date.now())
       )
         return false;
-      records.set(key.id, { ...proposal, status: to });
+      records.set(key.id, { ...proposal, status: to, reason });
       return true;
     },
     async claimContinuation(key) {
@@ -161,6 +255,12 @@ export function d1FinanceActions(db: D1Database): FinanceActionStore {
           "DELETE FROM agent_finance_actions WHERE resource = ? AND thread_id = ?",
         )
         .bind(resource, threadId)
+        .run();
+    },
+    async prune(before) {
+      await db
+        .prepare("DELETE FROM agent_finance_actions WHERE expires_at < ?")
+        .bind(before)
         .run();
     },
     async put(proposal) {
@@ -185,7 +285,7 @@ export function d1FinanceActions(db: D1Database): FinanceActionStore {
     async get(key) {
       const row = await db
         .prepare(
-          `SELECT payload, status, expires_at, continuation_started FROM agent_finance_actions
+          `SELECT payload, status, expires_at, continuation_started, reason FROM agent_finance_actions
         WHERE id = ? AND resource = ? AND thread_id = ?`,
         )
         .bind(key.id, key.resource, key.threadId)
@@ -194,6 +294,7 @@ export function d1FinanceActions(db: D1Database): FinanceActionStore {
           status: Status;
           expires_at: number;
           continuation_started: number;
+          reason: string | null;
         }>();
       return row
         ? {
@@ -202,18 +303,20 @@ export function d1FinanceActions(db: D1Database): FinanceActionStore {
             status: row.status,
             expiresAt: row.expires_at,
             continuationStarted: row.continuation_started === 1,
+            ...(row.reason ? { reason: row.reason } : {}),
           }
         : null;
     },
-    async transition(key, from, to) {
+    async transition(key, from, to, reason) {
       const result = await db
         .prepare(
-          `UPDATE agent_finance_actions SET status = ?
+          `UPDATE agent_finance_actions SET status = ?, reason = ?
         WHERE id = ? AND resource = ? AND thread_id = ? AND status = ?
         AND (? = 0 OR expires_at > ?)`,
         )
         .bind(
           to,
+          reason ?? null,
           key.id,
           key.resource,
           key.threadId,
@@ -241,17 +344,7 @@ async function checkPermissions(
   session: FinanceSession & { signal: AbortSignal },
   tool: Change["tool"],
 ) {
-  let profiles;
-  try {
-    profiles = await mcp.financePermissionProfiles(session);
-  } catch {
-    throw new AgentError(
-      502,
-      "PERMISSION_UNAVAILABLE",
-      "Izin simpan belum dapat diperiksa. Coba kembali.",
-    );
-  }
-  const permissions = permissionIndex(profiles);
+  const permissions = await readPermissions(session, session.signal);
   if (
     !hasPermission(permissions, "ai", "initiate") ||
     !hasPermission(permissions, toolMenu(tool), "initiate")
@@ -261,6 +354,28 @@ async function checkPermissions(
       "CHANGE_FORBIDDEN",
       "Sesi ini tidak memiliki izin untuk perubahan tersebut.",
     );
+}
+
+/** A sentence about a failed request that is safe to show, if there is one. */
+function refusal(error: any): string | undefined {
+  if (!error?.expected) return undefined;
+  switch (error.status) {
+    case undefined:
+      return String(error.message).slice(0, 300);
+    case 401:
+      return "Sesi berakhir. Silakan login kembali.";
+    case 403:
+    case 406:
+      return "Akun Anda tidak memiliki izin untuk perubahan ini.";
+    case 404:
+      return "Data tujuan tidak ditemukan.";
+  }
+  if (error.status >= 500) return undefined;
+  const details = String(error.details || "").trim();
+  // Only a plain sentence, never markup or a technical dump.
+  return /^[^<>{}\n]{1,300}$/.test(details)
+    ? details
+    : `Server menolak isi perubahan (kode ${error.status}).`;
 }
 
 export function createFinanceActionContext(
@@ -288,11 +403,11 @@ export function createFinanceActionContext(
           input.tool,
           input.arguments,
         );
-      } catch {
+      } catch (error) {
         throw new AgentError(
           422,
           "CHANGE_PREVIEW_UNAVAILABLE",
-          "Usulan belum bisa disiapkan. Periksa rekening, data tujuan, serta nilai yang akan diubah.",
+          `Usulan belum bisa disiapkan. ${refusal(error) || "Periksa rekening, data tujuan, serta nilai yang akan diubah."}`,
         );
       }
       const proposalId = crypto.randomUUID();
@@ -327,9 +442,9 @@ export function financeActionTools() {
     prepare_finance_change: createTool({
       id: "prepare_finance_change",
       description:
-        "Siapkan usulan tambah atau edit sesuai permintaan pengguna. Cari rekening, kategori dan transaksi terlebih dahulu untuk mendapatkan ID nyata. Hanya membuat pratinjau. Persetujuan dan penyimpanan mengikuti mode chat. Jangan klaim data sudah tersimpan sebelum ada konfirmasi sistem.",
+        "Siapkan pratinjau tambah atau edit rekening, kategori, atau transaksi. Isi hanya field yang diperlukan, dengan ID dari hasil tool. Pratinjau belum menyimpan apa pun: jangan klaim tersimpan sebelum ada konfirmasi sistem. ignoredFields berisi field yang tidak dipakai.",
       inputSchema: proposalInput,
-      execute: (input, context) => {
+      execute: async (input, context) => {
         const prepare = context?.requestContext?.get("financeActions") as
           ReturnType<typeof createFinanceActionContext> | undefined;
         if (!prepare)
@@ -338,14 +453,11 @@ export function financeActionTools() {
             "CHANGES_DISABLED",
             "Perubahan data belum tersedia pada sesi ini.",
           );
-        const parsed = change.safeParse(input);
-        if (!parsed.success)
-          throw new AgentError(
-            422,
-            "CHANGE_INVALID",
-            "Data usulan belum lengkap atau tidak sesuai dengan tindakan yang dipilih.",
-          );
-        return prepare(parsed.data);
+        const { change, ignored } = parseChange(input);
+        return {
+          ...(await prepare(change)),
+          ...(ignored.length ? { ignoredFields: ignored } : {}),
+        };
       },
     }),
   };
@@ -365,7 +477,9 @@ function statusResponse(proposal: Proposal) {
         : proposal.status;
   const messages: Partial<Record<Status, string>> = {
     applied: "Perubahan berhasil disimpan.",
-    declined: "Usulan dibatalkan.",
+    declined: proposal.reason
+      ? `Perubahan tidak disimpan. ${proposal.reason}`
+      : "Usulan dibatalkan.",
     applying: "Perubahan sedang dikirim ke server.",
     unknown:
       "Hasil simpan belum dapat dipastikan. Periksa data di aplikasi sebelum mengajukan ulang.",
@@ -375,6 +489,7 @@ function statusResponse(proposal: Proposal) {
     {
       status,
       ...(messages[status] ? { message: messages[status] } : {}),
+      ...(proposal.reason ? { reason: proposal.reason } : {}),
       ...(status === "applied"
         ? { continuationStarted: Boolean(proposal.continuationStarted) }
         : {}),
@@ -460,13 +575,33 @@ export async function handleFinanceAction({
   if (!(await actions.transition(key, "pending", "applying")))
     return statusResponse(await read());
   let status: Status = "unknown";
+  let reason: string | undefined;
   try {
     const result = await mcp.applyPreparedFinanceChange(context, preview);
     if (!result?.error && result?.success !== false && result?.ok !== false)
       status = "applied";
-  } catch {
-    // A timeout does not tell us whether the backend committed the change.
+  } catch (error: any) {
+    // A refusal means nothing was saved. A timeout or a server error does not
+    // tell us whether the backend committed the change.
+    if (error?.status === 401 || error?.status === 429) {
+      await actions.transition(key, "applying", "pending");
+      throw error.status === 401
+        ? new AgentError(
+            401,
+            "INVALID_SESSION",
+            "Sesi berakhir sebelum perubahan disimpan. Silakan login kembali.",
+          )
+        : new AgentError(
+            429,
+            "MCP_RATE_LIMIT",
+            "Server sedang membatasi permintaan. Perubahan belum disimpan; coba setujui lagi nanti.",
+          );
+    }
+    if (error?.status >= 300 && error.status < 500 && error.status !== 408) {
+      status = "declined";
+      reason = refusal(error);
+    }
   }
-  await actions.transition(key, "applying", status);
+  await actions.transition(key, "applying", status, reason);
   return statusResponse(await read());
 }

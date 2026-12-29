@@ -22,8 +22,9 @@ const hash = (value) =>
   createHash("sha256")
     .update(JSON.stringify(canonical(value)))
     .digest("hex");
-const fail = (message) => {
-  throw new Error(message);
+// `expected` marks messages written for the user, `status` a refusal by the backend.
+const fail = (message, details) => {
+  throw Object.assign(new Error(message), { expected: true, ...details });
 };
 const rows = (data) =>
   Array.isArray(data?.data)
@@ -172,9 +173,10 @@ async function backend(context, path, method = "GET", body, consume) {
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    fail(
-      `Backend mengembalikan respons tidak valid (HTTP ${response.status}).`,
-    );
+    if (response.ok)
+      fail(
+        `Backend mengembalikan respons tidak valid (HTTP ${response.status}).`,
+      );
   }
   if (!response.ok) {
     const details = data?.errors
@@ -187,6 +189,10 @@ async function backend(context, path, method = "GET", body, consume) {
       : data?.message || data?.response || data?.error;
     fail(
       `Permintaan ditolak backend (HTTP ${response.status})${details ? ": " + String(details).slice(0, 500) : "."}`,
+      {
+        status: response.status,
+        details: typeof details === "string" ? details : undefined,
+      },
     );
   }
   return data;

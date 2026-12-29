@@ -23,5 +23,13 @@ export function money(value: string | number) {
     );
   return new MoneyDecimal(text);
 }
+/** Balances and differences may be negative; amounts of transactions may not. */
+export function signedMoney(value: string | number) {
+  if (typeof value === "number" && value < 0) return money(-value).negated();
+  const text = String(value).trim();
+  return typeof value === "string" && text.startsWith("-")
+    ? money(text.slice(1)).negated()
+    : money(value);
+}
 export const zero = () => new MoneyDecimal(0);
 export const decimalText = (value: Decimal) => value.toFixed();

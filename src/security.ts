@@ -35,17 +35,32 @@ export function allowedTarget(raw: string | null, env: AgentEnv): string {
   }
 }
 
-export function checkOrigin(request: Request, env: AgentEnv) {
-  const origin = request.headers.get("Origin");
-  const allowed = [
+function originAllowed(request: Request, env: AgentEnv, origin: string) {
+  return [
     new URL(request.url).origin,
     ...String(env.AGENT_ALLOWED_ORIGINS || "")
       .split(",")
       .map((value) => value.trim())
       .filter(Boolean),
-  ];
-  if (origin && !allowed.includes(origin))
+  ].includes(origin);
+}
+
+export function checkOrigin(request: Request, env: AgentEnv) {
+  const origin = request.headers.get("Origin");
+  if (origin && !originAllowed(request, env, origin))
     throw new AgentError(403, "ORIGIN_FORBIDDEN", "Origin tidak diizinkan.");
+}
+
+/** Lets an allowed site on another address read the answers. */
+export function corsHeaders(request: Request, env: AgentEnv) {
+  const origin = request.headers.get("Origin");
+  return origin && originAllowed(request, env, origin)
+    ? {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Expose-Headers": "X-Agent-Trace-Id",
+        Vary: "Origin",
+      }
+    : null;
 }
 
 export async function boundedJson(request: Request, limit = 32_768) {
@@ -102,6 +117,47 @@ export function localRateLimiter(limit = 20) {
         "Terlalu banyak permintaan. Coba lagi satu menit kemudian.",
       );
     buckets.set(resource, bucket);
+  };
+}
+
+const dailyLimitReached = (limit: number) =>
+  new AgentError(
+    429,
+    "DAILY_LIMIT",
+    `Batas ${limit} pesan ke Tebby untuk hari ini sudah tercapai. Coba lagi besok.`,
+  );
+
+export function calendarDay(timezone: string, now = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/** Counts messages per user and day, because each one costs provider quota. */
+export function d1DailyLimiter(
+  db: D1Database,
+  limit: number,
+  timezone = "Asia/Jakarta",
+) {
+  return async (resource: string) => {
+    if (!limit) return;
+    const day = calendarDay(timezone);
+    const row = await db
+      .prepare(
+        `INSERT INTO agent_daily_usage(resource, day, requests) VALUES (?, ?, 1)
+      ON CONFLICT(resource, day) DO UPDATE SET requests = requests + 1 WHERE requests < ? RETURNING requests`,
+      )
+      .bind(resource, day, limit)
+      .first<{ requests: number }>();
+    if (!row) throw dailyLimitReached(limit);
+    if (row.requests === 1)
+      await db
+        .prepare("DELETE FROM agent_daily_usage WHERE day < ?")
+        .bind(day)
+        .run();
   };
 }
 

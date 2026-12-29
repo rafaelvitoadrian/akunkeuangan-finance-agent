@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-server/
+runtime-scan.json
 data/
 .mastra/
 .wrangler/

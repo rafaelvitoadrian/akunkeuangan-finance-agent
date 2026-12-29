@@ -21,7 +21,7 @@ Binary asli dan hasil normalisasi dipakai sementara di memori pemrosesan, tanpa 
 
 Produksi menyimpan hasil ekstraksi teks dan metadata di tabel D1 `agent_attachments`, dibatasi tujuh hari. Pemeriksaan masa berlaku berlaku pada setiap pembacaan; pembersihan fisik baris kedaluwarsa berjalan saat unggah berikutnya. Pelepasan lampiran sebelum dikirim menghapus draft; dokumen yang sudah menjadi bagian riwayat tetap tersedia sampai masa berlakunya habis. Draft yang tertinggal akibat koneksi terputus ikut dibersihkan setelah kedaluwarsa.
 
-Adapter lokal saat ini menyimpan teks lampiran di memori proses. Sesudah server lokal dimulai ulang, unggah ulang lampiran meskipun metadata pesannya masih terlihat dalam riwayat SQLite. Tidak ada byte file yang ditambahkan ke riwayat Markdown.
+Server sendiri (Docker atau laptop) menyimpan teks lampiran di file SQLite dengan masa berlaku yang sama, jadi tetap ada setelah dimulai ulang. Tidak ada byte file yang ditambahkan ke riwayat Markdown.
 
 ## Antivirus
 

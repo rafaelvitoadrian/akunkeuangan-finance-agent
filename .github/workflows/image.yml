@@ -1,0 +1,75 @@
+name: Docker image
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  IMAGE: ghcr.io/rafaelvitoadrian/akunkeuangan-finance-agent
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      # The dependencies are bundled, so the image scan cannot see them.
+      - name: Check dependency advisories
+        run: npm audit --omit=dev --audit-level=high
+      - name: Build image
+        run: docker build -t tebby:ci .
+      - name: Scan image
+        run: sh scripts/scan-image.sh tebby:ci
+      - name: Run image
+        run: sh scripts/test-image.sh tebby:ci
+      - name: Validate compose file
+        run: |
+          cp docker/.env.example docker/.env
+          sed -i -e 's/^\(AKUN_AI_CUSTOM_[A-Z_]*=\)$/\1fixture/' docker/.env
+          docker compose --project-directory docker config --quiet
+  publish:
+    needs: test
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Sign in to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # The same pinned base images and lockfile as the tested build, for Intel/AMD and ARM.
+      - name: Build and publish
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+            set -- --tag "$IMAGE:$version"
+          else
+            version="sha-$(echo "$GITHUB_SHA" | cut -c1-7)"
+            set -- --tag "$IMAGE:latest" --tag "$IMAGE:$version"
+          fi
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$version" --build-arg VCS_REF="$GITHUB_SHA" \
+            "$@" --push .

@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { migrate } from "./fixtures/migrate.js";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import {
   createFinanceActionContext,
   d1FinanceActions,
   handleFinanceAction,
   localFinanceActions,
+  parseChange,
 } from "../src/finance-actions.js";
 
 const session = {
@@ -25,7 +26,12 @@ function fixture(t: { after(fn: () => void): void }) {
     globalThis.fetch = original;
   });
   const writes: { path: string; method?: string; body: any }[] = [];
-  const settings = { revision: 12, permission: "Initiate", failWrite: false };
+  const settings: {
+    revision: number;
+    permission: string;
+    failWrite: boolean;
+    refuse?: Response;
+  } = { revision: 12, permission: "Initiate", failWrite: false };
   globalThis.fetch = async (input, options) => {
     const url = new URL(String(input));
     assert.equal(url.origin, session.target);
@@ -42,6 +48,7 @@ function fixture(t: { after(fn: () => void): void }) {
       });
       if (settings.failWrite)
         throw new TypeError("fixture result lost after sending");
+      if (settings.refuse) return settings.refuse;
       return Response.json({ data: { id: 35 } });
     }
     switch (url.pathname) {
@@ -297,6 +304,95 @@ test("automatic approval obeys the stored mode and retains permission and duplic
   );
 });
 
+test("a refused save shows the reason, an expired session can be retried and a server error stays unknown", async (t) => {
+  const { writes, settings } = fixture(t);
+  const actions = localFinanceActions();
+  const draft = () =>
+    createFinanceActionContext(
+      actions,
+      session,
+      threadId,
+      signal(),
+    )({ tool: "create_account", arguments: { name: "Dompet", accountType: 1 } });
+  const answer = async (refuse: Response) => {
+    settings.refuse = refuse;
+    const { proposalId } = await draft();
+    const response = await route(actions, proposalId, "approve");
+    return { proposalId, body: (await response.json()) as any };
+  };
+  const refused = await answer(
+    Response.json({ message: "Nama rekening sudah dipakai." }, { status: 400 }),
+  );
+  assert.equal(refused.body.status, "declined");
+  assert.equal(
+    refused.body.message,
+    "Perubahan tidak disimpan. Nama rekening sudah dipakai.",
+  );
+  assert.equal(
+    (await status(route(actions, refused.proposalId, "approve"))),
+    "declined",
+  );
+  assert.equal(writes.length, 1);
+  // An empty or technical body never reaches the user.
+  const technical = await answer(
+    new Response("<html>stack trace</html>", { status: 422 }),
+  );
+  assert.match(technical.body.reason, /^Server menolak isi perubahan \(kode 422\)/);
+  assert.match(
+    (await answer(new Response(null, { status: 403 }))).body.reason,
+    /tidak memiliki izin/,
+  );
+  assert.equal(
+    (await answer(new Response("oops", { status: 502 }))).body.status,
+    "unknown",
+  );
+  settings.refuse = new Response(null, { status: 401 });
+  const { proposalId } = await draft();
+  await assert.rejects(route(actions, proposalId, "approve"), {
+    code: "INVALID_SESSION",
+  });
+  settings.refuse = undefined;
+  assert.equal(await status(route(actions, proposalId, "approve")), "applied");
+});
+
+test("proposals drop placeholders, report ignored fields and name what to correct", () => {
+  const parse = (tool: any, args: any) => parseChange({ tool, arguments: args });
+  assert.deepEqual(
+    parse("create_account", {
+      name: "Dompet",
+      accountId: 0,
+      categoryId: null,
+      date: "",
+      type: 1,
+      amount: 0,
+    }),
+    {
+      change: {
+        tool: "create_account",
+        arguments: { name: "Dompet", accountType: 1 },
+      },
+      ignored: ["type", "amount"],
+    },
+  );
+  assert.deepEqual(
+    parse("update_transaction", {
+      accountId: 1,
+      transactionId: 7,
+      categoryId: null,
+    }).change.arguments,
+    { accountId: 1, transactionId: 7, categoryId: null },
+  );
+  assert.throws(
+    () => parse("create_transaction", { accountId: 1, name: "Makan", type: 3 }),
+    (error: any) =>
+      error.code === "CHANGE_INVALID" &&
+      ["amount", "type", "date"].every((field) =>
+        error.message.includes(`${field} (`),
+      ) &&
+      !error.message.includes("name ("),
+  );
+});
+
 test("D1 claims a proposal once across instances and blocks duplicate writes after an unknown response", async (t) => {
   const { writes, settings } = fixture(t);
   settings.failWrite = true;
@@ -309,22 +405,7 @@ test("D1 claims a proposal once across instances and blocks duplicate writes aft
   );
   t.after(() => local.dispose());
   const db = await local.getD1Database("DB");
-  await db
-    .prepare(
-      await readFile(
-        new URL("../migrations/0002_finance_actions.sql", import.meta.url),
-        "utf8",
-      ),
-    )
-    .run();
-  await db
-    .prepare(
-      await readFile(
-        new URL("../migrations/0003_finance_continuation.sql", import.meta.url),
-        "utf8",
-      ),
-    )
-    .run();
+  await migrate(db);
   const first = d1FinanceActions(db);
   const second = d1FinanceActions(db);
   const proposal = await createFinanceActionContext(
@@ -346,7 +427,10 @@ test("D1 claims a proposal once across instances and blocks duplicate writes aft
   assert.equal(writes.length, 1);
   const key = { id: proposal.proposalId, resource: session.resource, threadId };
   assert.equal(await first.claimContinuation(key), false);
-  await first.transition(key, "unknown", "applied");
+  await first.transition(key, "unknown", "declined", "Alasan");
+  assert.equal((await second.get(key))?.reason, "Alasan");
+  await first.transition(key, "declined", "applied");
+  assert.equal((await second.get(key))?.reason, undefined);
   const claims = await Promise.all([
     first.claimContinuation(key),
     second.claimContinuation(key),

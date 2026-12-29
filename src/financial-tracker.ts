@@ -8,6 +8,8 @@ export type FinanceSession = {
   token: string;
   principal: string;
   resource: string;
+  /** Permanent user ID, on servers that send it. A login name can change hands. */
+  userId?: string;
 };
 export type Transaction = {
   id: number;
@@ -20,6 +22,8 @@ export type Transaction = {
   category?: { id?: number };
 };
 export interface FinanceClient {
+  /** Most accounts one analysis may read; hosting limits differ. */
+  accountLimit?: number;
   accounts(): Promise<any[]>;
   categories(accountId: number): Promise<any[]>;
   /** Every transaction of the account. The filter only reduces what the
@@ -66,6 +70,16 @@ export function requestOptions(
   };
 }
 
+export async function digestText(text: string) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
+  return Array.from(new Uint8Array(digest), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
 export async function verifySession(
   target: string,
   token: string,
@@ -80,14 +94,14 @@ export async function verifySession(
         "INVALID_SESSION",
         "Sesi tidak valid. Silakan login kembali.",
       );
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(`${target}\0${principal}`),
-    );
-    const resource = Array.from(new Uint8Array(digest), (n) =>
-      n.toString(16).padStart(2, "0"),
-    ).join("");
-    return { target, token, principal, resource };
+    const userId = result.headers?.get("X-User-Id")?.trim();
+    return {
+      target,
+      token,
+      principal,
+      resource: await digestText(`${target}\0${principal}`),
+      ...(userId && /^\d{1,19}$/.test(userId) ? { userId } : {}),
+    };
   } catch (error: any) {
     if (error instanceof AgentError) throw error;
     if (error?.status === 429)

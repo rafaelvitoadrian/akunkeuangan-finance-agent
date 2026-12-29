@@ -8,7 +8,12 @@ import {
 } from "ai";
 import { z } from "zod";
 import { AgentError, errorResponse } from "./errors.js";
-import { allowedTarget, boundedJson, checkOrigin } from "./security.js";
+import {
+  allowedTarget,
+  boundedJson,
+  checkOrigin,
+  corsHeaders,
+} from "./security.js";
 import type { AgentEnv } from "./security.js";
 import { verifySession } from "./financial-tracker.js";
 import { createMcpFinanceClient } from "./mcp-finance.js";
@@ -26,7 +31,15 @@ import {
   saveConversationMessage,
   scopedMessageId,
 } from "./conversation-memory.js";
-import { explicitAllAccountsRequest } from "./tools.js";
+import { allAccountsRequested } from "./account-scope.js";
+import {
+  assertChatAllowed,
+  readPermissions,
+  type Permissions,
+} from "./access.js";
+import type { ResolveIdentity } from "./identity.js";
+import type { ModelHealth } from "./health.js";
+import { positiveSetting } from "./config.js";
 import type { FinanceRuntime } from "./runtime.js";
 import { agentEvent, diagnose } from "./diagnostics.js";
 import {
@@ -61,6 +74,11 @@ const input = z
 type Dependencies = {
   runtime: () => Promise<FinanceRuntime>;
   rateLimit: (resource: string) => Promise<void>;
+  /** Counts one message towards the user's limit for today. */
+  dailyLimit?: (resource: string) => Promise<void>;
+  health?: (probe: () => Promise<void>) => Promise<ModelHealth>;
+  identity?: ResolveIdentity;
+  permissions?: typeof readPermissions;
   verify?: typeof verifySession;
   client?: typeof createMcpFinanceClient;
   stream?: typeof handleChatStream;
@@ -69,8 +87,10 @@ type Dependencies = {
   readImage?: ImageReader;
 };
 
+const HEALTH_TIMEOUT_MS = 45_000;
+
 export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
-  return async (request: Request): Promise<Response> => {
+  const handle = async (request: Request): Promise<Response> => {
     const traceId = crypto.randomUUID();
     const diagnostics = env.AGENT_DIAGNOSTICS === "true";
     let phase = "origin";
@@ -99,14 +119,24 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
         return new Response(null, {
           status: 204,
           headers: {
-            "Access-Control-Allow-Origin":
-              request.headers.get("Origin") || new URL(request.url).origin,
             "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
             "Access-Control-Allow-Headers":
-              "Authorization, Content-Type, X-Akun-Target",
-            Vary: "Origin",
+              "Authorization, Content-Type, X-Akun-Target, X-File-Name",
+            "Access-Control-Max-Age": "600",
           },
         });
+      if (path === "/health" && request.method === "GET" && dependencies.health) {
+        phase = "health";
+        const runtime = await dependencies.runtime();
+        await runtime.ready;
+        const model = await dependencies.health(() =>
+          runtime.probeModel(AbortSignal.timeout(HEALTH_TIMEOUT_MS)),
+        );
+        return json(
+          { status: model.ok === false ? "DOWN" : "UP", model },
+          model.ok === false ? 503 : 200,
+        );
+      }
       phase = "session";
       const bearer = request.headers.get("Authorization") || "";
       if (!/^Bearer\s+\S+$/i.test(bearer) || bearer.length > 8192)
@@ -122,11 +152,25 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
         AbortSignal.timeout(AGENT_REQUEST_TIMEOUT_MS),
       ]);
       phase = "session.verify";
-      const session = await (dependencies.verify || verifySession)(
-        target,
-        bearer.replace(/^Bearer\s+/i, ""),
+      const token = bearer.replace(/^Bearer\s+/i, "");
+      const reading = (dependencies.permissions || readPermissions)(
+        { target, token },
         signal,
       );
+      // Reported below, after the session itself has been checked.
+      reading.catch(() => {});
+      const session = await (dependencies.verify || verifySession)(
+        target,
+        token,
+        signal,
+      );
+      if (dependencies.identity)
+        session.resource = await dependencies.identity(session);
+      phase = "permission";
+      const permissions: Permissions = await reading;
+      // Someone who lost access may still delete their own conversations.
+      if (request.method !== "DELETE")
+        assertChatAllowed(permissions, request.method);
       phase = "rate-limit";
       if (["POST", "PATCH", "DELETE"].includes(request.method))
         await dependencies.rateLimit(session.resource);
@@ -273,6 +317,7 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
         request.method === "POST"
       ) {
         await assertThread(attachmentRoute[1]);
+        await dependencies.dailyLimit?.(session.resource);
         phase = "attachment.process";
         return await handleAttachment({
           request,
@@ -312,7 +357,7 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
       if (!parsed.success)
         throw new AgentError(400, "INVALID_INPUT", "Format pesan tidak valid.");
       const body = parsed.data;
-      await assertThread(body.threadId);
+      const thread = await assertThread(body.threadId);
       const documents = dependencies.attachments
         ? {
             store: dependencies.attachments,
@@ -338,6 +383,8 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
         session.resource,
         memoryMessageLimit + 8,
       );
+      phase = "daily-limit";
+      await dependencies.dailyLimit?.(session.resource);
       // Never accept client system messages, tool outputs, memory/resource IDs or
       // execution options. History comes only from this verified server thread.
       const continuation = body.continuationProposalId
@@ -347,6 +394,7 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
             session.resource,
             body.threadId,
             body.continuationProposalId,
+            approvalMode(thread.metadata?.approvalMode) !== "ask",
           )
         : null;
       const lastUser =
@@ -463,6 +511,11 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
       const client = (dependencies.client || createMcpFinanceClient)(
         session,
         signal,
+        {
+          permissions,
+          accountLimit:
+            positiveSetting(env.AGENT_MAX_ACCOUNTS, 0) || undefined,
+        },
       );
       const requestContext = new RequestContext<any>();
       requestContext.set("financeClient", client);
@@ -476,12 +529,17 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
           name: attached.name,
           pages: attached.pages,
         });
-      requestContext.set("allowAllAccounts", explicitAllAccountsRequest(text));
+      requestContext.set(
+        "allowAllAccounts",
+        allAccountsRequested(
+          text,
+          rerun ? historyMessages.slice(0, lastTurn) : historyMessages,
+        ),
+      );
       requestContext.set("financeDiscovery", {
         accountIds: new Set<number>(),
-        searched: false,
       });
-      if (dependencies.actions)
+      if (dependencies.actions && !continuation?.limitReached)
         requestContext.set(
           "financeActions",
           createFinanceActionContext(
@@ -527,7 +585,9 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
                   ? "Kredensial provider AI belum diterima. Hubungi pengelola layanan."
                   : details.code === "PROVIDER_QUOTA_OR_RATE_LIMIT"
                     ? "Kuota atau batas permintaan provider AI tercapai. Coba lagi nanti atau hubungi pengelola."
-                    : "Analisis belum selesai. Periksa sesi atau coba lagi; tidak ada data yang diubah.");
+                    : details.code === "PROVIDER_UNAVAILABLE"
+                      ? "Layanan model AI sedang terganggu, jadi Tebby belum bisa menjawab. Akun dan data Anda aman. Coba lagi beberapa menit lagi."
+                      : "Tebby belum berhasil menyelesaikan jawaban. Coba kirim lagi; tidak ada data yang diubah.");
           return `${message} Referensi: ${traceId}`;
         },
       });
@@ -611,5 +671,13 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
       agentEvent(diagnostics, traceId, "request.failed", phase, error);
       return errorResponse(error, traceId);
     }
+  };
+  return async (request: Request): Promise<Response> => {
+    const response = await handle(request);
+    const cors = corsHeaders(request, env);
+    if (!cors) return response;
+    const headers = new Headers(response.headers);
+    for (const [name, value] of Object.entries(cors)) headers.set(name, value);
+    return new Response(response.body, { status: response.status, headers });
   };
 }
