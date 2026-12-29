@@ -15,16 +15,21 @@ import { AGENT_REQUEST_TIMEOUT_MS } from "../vendor/src/utils/agent-policy.js";
 import type {
   FinanceClient,
   FinanceSession,
+  PeriodFilter,
+  ReportEntry,
   Transaction,
 } from "./financial-tracker.js";
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_TRANSACTIONS = 10_000;
 const MAX_LOOKUP_ROWS = 1_000;
+// Largest `limit` the backend accepts.
+export const MAX_PAGE_ROWS = 200;
 const permittedTools = {
   list_accounts: "AkunKeuangan",
   list_categories: "Category",
   list_transactions: "Transaction",
+  report_transactions: "Transaction",
 } as const;
 
 type ToolName = keyof typeof permittedTools;
@@ -32,6 +37,16 @@ type JsonObject = Record<string, unknown>;
 const ownedInput = z
   .object({ accountId: z.number().int().positive() })
   .strict();
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const transactionInput = ownedInput.extend({
+  from: day.optional(),
+  to: day.optional(),
+  categoryId: z.number().int().positive().optional(),
+  search: z.string().min(1).max(200).optional(),
+  page: z.number().int().positive().optional(),
+  limit: z.number().int().min(1).max(MAX_PAGE_ROWS).optional(),
+});
+const reportInput = ownedInput.extend({ from: day, to: day });
 
 function record(value: unknown): value is JsonObject {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -106,6 +121,12 @@ function readId(value: unknown): number {
   return id;
 }
 
+function readCount(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw invalidData();
+  return value;
+}
+
 async function readBody(response: Response): Promise<string> {
   if (!response.body) throw invalidData();
   const reader = response.body.getReader();
@@ -153,7 +174,12 @@ function fetchFinance(session: FinanceSession, signal: AbortSignal) {
   )) {
     if (typeof value === "string") headers.set(name, value);
   }
-  return async (path: string, query?: URLSearchParams): Promise<unknown> => {
+  // `optional` endpoints return undefined on servers that do not have them.
+  return async (
+    path: string,
+    query?: URLSearchParams,
+    optional = false,
+  ): Promise<unknown> => {
     const url = new URL(path, base);
     if (url.origin !== base.origin) throw invalidData();
     if (query) url.search = query.toString();
@@ -169,6 +195,7 @@ function fetchFinance(session: FinanceSession, signal: AbortSignal) {
       });
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
+        if (optional && [404, 405].includes(response.status)) return undefined;
         if (
           response.type === "opaqueredirect" ||
           (response.status >= 300 && response.status < 400)
@@ -234,7 +261,8 @@ export function createMcpFinanceClient(
   let accountRead:
     Promise<{ id: number; name: string; accountNumber?: string }[]> | undefined;
   let lastTransactions:
-    { accountId: number; rows: Promise<Transaction[]> } | undefined;
+    { key: string; rows: Promise<Transaction[]> } | undefined;
+  let hasReport = true;
 
   const assertView = async (name: ToolName) => {
     permissions ??= read("/api/v2/user/fetchAuthorizedPermissionProfiles").then(
@@ -298,16 +326,42 @@ export function createMcpFinanceClient(
     });
   };
 
-  const transactions = async (accountId: number) => {
+  const transactions = async ({
+    accountId,
+    from,
+    to,
+    categoryId,
+    search,
+    page,
+    limit,
+  }: z.infer<typeof transactionInput>) => {
     const query = new URLSearchParams({ idAkun: String(accountId) });
-    const rows = rowsOf(await read("/api/v1/transaksikeuangan/lists", query));
+    if (from) query.set("date_from", from);
+    if (to) query.set("date_to", to);
+    if (categoryId) query.set("category_id", String(categoryId));
+    if (search) query.set("search", search);
+    if (page && limit) {
+      query.set("page", String(page));
+      query.set("limit", String(limit));
+      query.set("sort_by", "transactionDate");
+      query.set("sort_order", "desc");
+    }
+    const payload = await read("/api/v1/transaksikeuangan/lists", query);
+    const rows = rowsOf(payload);
     if (rows.length > MAX_TRANSACTIONS)
       throw new AgentError(
         422,
         "DATA_LIMIT",
-        "Data melewati batas 10.000 transaksi per rekening.",
+        "Data melewati batas 10.000 transaksi per rekening. Perkecil periode.",
       );
-    return rows.map((row): Transaction => {
+    let total: number | null = null;
+    if (page && limit && record(payload) && record(payload.pagination)) {
+      total = readCount(payload.pagination.total);
+      const expected = Math.min(limit, Math.max(0, total - (page - 1) * limit));
+      if (payload.pagination.page !== page || rows.length !== expected)
+        throw invalidData();
+    }
+    const items = rows.map((row): Transaction => {
       const transaction = normalizeTransaction(row);
       const account = row.akunKeuangan ?? row.account ?? row.accountDto;
       const owner =
@@ -338,6 +392,59 @@ export function createMcpFinanceClient(
           : { category: { id: readId(transaction.category.id) } }),
       };
     });
+    return { rows: items, total };
+  };
+
+  const report = async ({
+    accountId,
+    from,
+    to,
+  }: z.infer<typeof reportInput>) => {
+    const payload = await read(
+      "/api/v1/transaksikeuangan/report",
+      new URLSearchParams({
+        idAkun: String(accountId),
+        date_from: from,
+        date_to: to,
+      }),
+      true,
+    );
+    if (payload === undefined) return { rows: [], supported: false };
+    if (!record(payload) || !record(payload.data)) throw invalidData();
+    const { data } = payload;
+    if (
+      readId(payload.IdAkun) !== accountId ||
+      data.date_from !== from ||
+      data.date_to !== to ||
+      !Array.isArray(data.categories) ||
+      !data.categories.every(record)
+    )
+      throw invalidData();
+    if (readCount(data.invalid) > 0)
+      throw new AgentError(
+        502,
+        "TRANSACTION_INVALID",
+        "Ada transaksi dengan nominal atau arah yang tidak dapat dibaca. Periksa data transaksi sebelum meminta total lengkap.",
+      );
+    const rows = data.categories.map((row): ReportEntry => {
+      const type = row.category_type;
+      if ((type !== 1 && type !== 2) || typeof row.amount !== "number")
+        throw invalidData();
+      return {
+        categoryId: row.category_id == null ? null : readId(row.category_id),
+        categoryName: String(row.category_name || "Tanpa kategori").slice(
+          0,
+          120,
+        ),
+        type,
+        total: row.amount,
+        count: readCount(row.count),
+      };
+    });
+    // The categories must account for every transaction in the total.
+    if (rows.reduce((sum, row) => sum + row.count, 0) !== readCount(data.count))
+      throw invalidData();
+    return { rows, supported: true };
   };
 
   const server = new McpServer({
@@ -353,7 +460,7 @@ export function createMcpFinanceClient(
 
   const permittedRead = async (
     name: ToolName,
-    load: () => Promise<unknown[]>,
+    load: () => Promise<{ rows: unknown[] } & JsonObject>,
     accountId?: number,
   ) => {
     try {
@@ -362,7 +469,7 @@ export function createMcpFinanceClient(
         await assertView("list_accounts");
         await assertOwnedAccount(accountId);
       }
-      return { content: [], structuredContent: { rows: await load() } };
+      return { content: [], structuredContent: await load() };
     } catch (error) {
       const safe = error instanceof AgentError ? error : invalidData();
       return {
@@ -378,22 +485,42 @@ export function createMcpFinanceClient(
   server.registerTool(
     "list_accounts",
     { inputSchema: z.object({}).strict(), annotations },
-    () => permittedRead("list_accounts", accounts),
+    () =>
+      permittedRead("list_accounts", async () => ({ rows: await accounts() })),
   );
   server.registerTool(
     "list_categories",
     { inputSchema: ownedInput, annotations },
     ({ accountId }) =>
-      permittedRead("list_categories", () => categories(accountId), accountId),
+      permittedRead(
+        "list_categories",
+        async () => ({ rows: await categories(accountId) }),
+        accountId,
+      ),
   );
   server.registerTool(
     "list_transactions",
-    { inputSchema: ownedInput, annotations },
-    ({ accountId }) =>
+    { inputSchema: transactionInput, annotations },
+    (input) =>
       permittedRead(
         "list_transactions",
-        () => transactions(accountId),
-        accountId,
+        () => transactions(input),
+        input.accountId,
+      ),
+  );
+  // Not part of the upstream registry: totals computed by the backend.
+  server.registerTool(
+    "report_transactions",
+    { inputSchema: reportInput, annotations },
+    (input) =>
+      permittedRead(
+        "report_transactions",
+        async () => {
+          // The report names categories, so it needs that permission as well.
+          await assertView("list_categories");
+          return report(input);
+        },
+        input.accountId,
       ),
   );
 
@@ -407,7 +534,7 @@ export function createMcpFinanceClient(
   const call = async <Row>(
     name: ToolName,
     args: Record<string, unknown>,
-  ): Promise<Row[]> => {
+  ): Promise<{ rows: Row[] } & JsonObject> => {
     await (connection ??= connect());
     const result = await client.callTool({ name, arguments: args }, undefined, {
       signal,
@@ -428,23 +555,46 @@ export function createMcpFinanceClient(
       throw invalidData();
     }
     if (!Array.isArray(data?.rows)) throw invalidData();
-    return data.rows as Row[];
+    return data as { rows: Row[] } & JsonObject;
   };
 
   return {
-    accounts: () => call("list_accounts", {}),
-    categories: (accountId) => call("list_categories", { accountId }),
-    transactions(accountId) {
-      if (lastTransactions?.accountId === accountId)
-        return lastTransactions.rows;
-      const rows = call<Transaction>("list_transactions", { accountId }).catch(
-        (error) => {
+    accounts: async () => (await call("list_accounts", {})).rows,
+    categories: async (accountId) =>
+      (await call("list_categories", { accountId })).rows,
+    transactions(accountId, filter?: PeriodFilter) {
+      const args = { ...filter, accountId };
+      const key = JSON.stringify(args);
+      if (lastTransactions?.key === key) return lastTransactions.rows;
+      const rows = call<Transaction>("list_transactions", args)
+        .then((data) => data.rows)
+        .catch((error) => {
           if (lastTransactions?.rows === rows) lastTransactions = undefined;
           throw error;
-        },
-      );
-      lastTransactions = { accountId, rows };
+        });
+      lastTransactions = { key, rows };
       return rows;
+    },
+    async transactionPage(accountId, filter, page, limit) {
+      const data = await call<Transaction>("list_transactions", {
+        ...filter,
+        accountId,
+        page,
+        limit,
+      });
+      return {
+        rows: data.rows,
+        total: typeof data.total === "number" ? data.total : null,
+      };
+    },
+    async transactionReport(accountId, period) {
+      if (!hasReport) return null;
+      const data = await call<ReportEntry>("report_transactions", {
+        ...period,
+        accountId,
+      });
+      hasReport = data.supported === true;
+      return hasReport ? data.rows : null;
     },
   };
 }

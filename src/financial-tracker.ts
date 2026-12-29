@@ -22,8 +22,32 @@ export type Transaction = {
 export interface FinanceClient {
   accounts(): Promise<any[]>;
   categories(accountId: number): Promise<any[]>;
-  transactions(accountId: number): Promise<Transaction[]>;
+  /** Every transaction of the account. The filter only reduces what the
+   * server sends; older servers ignore it, so callers still filter. */
+  transactions(accountId: number, filter?: PeriodFilter): Promise<Transaction[]>;
+  /** One page, newest first. `total` is null when the server ignored the paging
+   * and `rows` therefore holds every transaction. */
+  transactionPage?(
+    accountId: number,
+    filter: PeriodFilter,
+    page: number,
+    limit: number,
+  ): Promise<{ rows: Transaction[]; total: number | null }>;
+  /** Totals per category and direction, or null when the server has no report. */
+  transactionReport?(
+    accountId: number,
+    period: Period,
+  ): Promise<ReportEntry[] | null>;
 }
+export type Period = { from: string; to: string };
+export type PeriodFilter = Period & { categoryId?: number; search?: string };
+export type ReportEntry = {
+  categoryId: number | null;
+  categoryName: string;
+  type: 1 | 2;
+  total: number;
+  count: number;
+};
 
 export function requestOptions(
   target: string,
