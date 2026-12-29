@@ -11,6 +11,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      # One server being down must not hide the state of the other.
+      fail-fast: false
+      matrix:
+        origin:
+          - https://ai-ifintrack.rafaelvito.online # self-hosted, used by the website
+          - https://akunkeuangan-finance-agent.bloksbgt.workers.dev # Cloudflare
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -19,3 +26,5 @@ jobs:
         with:
           node-version: '24'
       - run: node scripts/smoke.mjs
+        env:
+          AGENT_PUBLIC_URL: ${{ matrix.origin }}

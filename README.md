@@ -72,7 +72,7 @@ Chat memerlukan izin AI Chatbot: View untuk membaca riwayat, Initiate untuk meng
 
 ## CI/CD GitHub
 
-Pull request menjalankan npm ci, TypeScript, tes dan dry-run build. Push ke main atau workflow_dispatch pada main menjalankan verifikasi yang sama, lalu migrasi D1, deploy Worker, dan smoke test publik yang juga memastikan model menjawab. Workflow monitor.yml mengulang smoke test itu tiap 3 jam; GitHub mengirim email bila gagal. Push ke main dan tag v* juga menerbitkan image Docker, lihat docs/DOCKER.md. Deployment diserialkan agar tidak saling menimpa. Pull request tidak mendapat kredensial deploy.
+Pull request menjalankan npm ci, TypeScript, tes dan dry-run build. Push ke main atau workflow_dispatch pada main menjalankan verifikasi yang sama, lalu migrasi D1, deploy Worker, dan smoke test publik yang juga memastikan model menjawab. Workflow monitor.yml mengulang smoke test itu tiap 3 jam untuk server sendiri (`ai-ifintrack.rafaelvito.online`) dan Worker Cloudflare secara terpisah; GitHub mengirim email bila salah satunya gagal. Push ke main dan tag v* juga menerbitkan image Docker, lihat docs/DOCKER.md. Deployment diserialkan agar tidak saling menimpa. Pull request tidak mendapat kredensial deploy.
 
 Repository variable CLOUDFLARE_ACCOUNT_ID harus berisi akun Cloudflare tujuan. Repository Actions secret CLOUDFLARE_API_TOKEN harus memakai token Cloudflare dengan izin Workers Scripts Edit dan D1 Edit untuk akun tersebut. Sesi OAuth wrangler login dari laptop bukan kredensial CI dan tidak disalin ke GitHub. Secret provider model tetap berada di Worker, tidak diperlukan dalam GitHub Actions.
 
