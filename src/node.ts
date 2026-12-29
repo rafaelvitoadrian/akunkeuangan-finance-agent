@@ -2,18 +2,19 @@ import http from "node:http";
 import { Readable } from "node:stream";
 import { mkdirSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { createClient } from "@libsql/client";
 import { LibSQLStore } from "@mastra/libsql";
 import { createAgentHandler } from "./handler.js";
 import { createRuntime } from "./runtime.js";
 import { modelConfig } from "./config.js";
-import { localRateLimiter } from "./security.js";
-import { localFinanceActions } from "./finance-actions.js";
-import { localAttachments } from "./attachment-store.js";
+import { databaseServices } from "./services.js";
+import { migrateSqlite, sqliteDatabase } from "./sqlite.js";
+import { deleteOldConversations } from "./retention.js";
 
+// The repository, or /app in the image.
 const root = fileURLToPath(new URL("../", import.meta.url));
 process.env.MASTRA_TELEMETRY_DISABLED = "true";
 if (existsSync(`${root}.env`)) process.loadEnvFile(`${root}.env`);
-mkdirSync(`${root}data`, { recursive: true });
 const env = {
   ...process.env,
   AGENT_ENABLED: process.env.AGENT_ENABLED || "true",
@@ -23,30 +24,66 @@ const env = {
   AGENT_ALLOWED_ORIGINS:
     process.env.AGENT_ALLOWED_ORIGINS ||
     "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000",
+  // No limit on outgoing requests here, unlike Cloudflare.
+  AGENT_MAX_ACCOUNTS: process.env.AGENT_MAX_ACCOUNTS || "200",
 };
-const config = modelConfig(
-  env,
-  fileURLToPath(new URL("../.env", import.meta.url)),
+const config = modelConfig(env, `${root}.env`);
+for (const [name, value] of [
+  ["AKUN_AI_CUSTOM_BASE__URL", config.baseURL],
+  ["AKUN_AI_CUSTOM_API__KEY", config.apiKey],
+  ["AKUN_AI_CUSTOM_MODEL", config.model],
+])
+  if (!value) console.warn(`${name} is not set; Tebby cannot answer yet.`);
+
+let url = process.env.AGENT_SQLITE_URL;
+if (!url) {
+  mkdirSync(`${root}data`, { recursive: true });
+  url = `file:${root}data/agent.db`;
+}
+const client = createClient({ url, timeout: 5_000 });
+if (url.startsWith("file:")) await client.execute("PRAGMA journal_mode = WAL");
+await migrateSqlite(client, `${root}migrations`);
+const services = databaseServices(sqliteDatabase(client), env);
+const runtime = createRuntime(
+  new LibSQLStore({ id: "local-finance-memory", client }),
+  config,
 );
-const storage = new LibSQLStore({
-  id: "local-finance-memory",
-  url: process.env.AGENT_SQLITE_URL || `file:${root}data/agent.db`,
-});
-const runtime = createRuntime(storage, config);
+await runtime.ready;
 const handler = createAgentHandler(env, {
+  ...services,
   runtime: async () => runtime,
-  rateLimit: localRateLimiter(),
-  actions: localFinanceActions(),
-  attachments: localAttachments(),
 });
-const server = http.createServer(async (incoming, outgoing) => {
+
+const cleanUp = () =>
+  deleteOldConversations(
+    env,
+    runtime.memory,
+    services.actions,
+    services.attachments,
+  ).catch((error) =>
+    console.error("Old conversations were not deleted:", error?.name),
+  );
+void cleanUp();
+setInterval(cleanUp, 86_400_000).unref();
+
+async function respond(
+  incoming: http.IncomingMessage,
+  outgoing: http.ServerResponse,
+) {
+  // For the container: the server and its database work. The model has its own
+  // check in /__akun/agent/health, as restarting does not repair a provider.
+  if (incoming.url === "/healthz") {
+    await client.execute("SELECT 1");
+    outgoing.writeHead(200, { "Content-Type": "application/json" });
+    outgoing.end('{"status":"UP"}');
+    return;
+  }
   const controller = new AbortController();
-  incoming.on("aborted", () => controller.abort());
   outgoing.on("close", () => {
-    if (!outgoing.writableEnded) controller.abort();
+    if (!outgoing.writableFinished) controller.abort();
   });
   const request = new Request(
-    `http://${incoming.headers.host}${incoming.url}`,
+    `http://${incoming.headers.host || "localhost"}${incoming.url}`,
     {
       method: incoming.method,
       headers: incoming.headers as HeadersInit,
@@ -63,9 +100,33 @@ const server = http.createServer(async (incoming, outgoing) => {
       .on("error", () => outgoing.destroy())
       .pipe(outgoing);
   else outgoing.end();
+}
+
+const server = http.createServer((incoming, outgoing) => {
+  respond(incoming, outgoing).catch(() => {
+    // Malformed requests must not stop the server for everyone else.
+    if (outgoing.headersSent) outgoing.destroy();
+    else outgoing.writeHead(incoming.url === "/healthz" ? 503 : 400).end();
+  });
 });
-server.listen(Number(process.env.AGENT_PORT || 4111), "127.0.0.1", () =>
+const host = process.env.AGENT_BIND || "127.0.0.1";
+const port = Number(process.env.AGENT_PORT || 4111);
+server.listen(port, host, () =>
   console.log(
-    "Finance agent listening on localhost (server-only config; no prompt/token logging).",
+    `Finance agent listening on ${host}:${port} (no prompt/token logging).`,
   ),
 );
+
+let stopping = false;
+for (const signal of ["SIGTERM", "SIGINT"] as const)
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    // Answers in progress may finish; a stuck one must not block the restart.
+    setTimeout(() => process.exit(0), 25_000).unref();
+    server.close(() => {
+      client.close();
+      process.exit(0);
+    });
+    server.closeIdleConnections();
+  });

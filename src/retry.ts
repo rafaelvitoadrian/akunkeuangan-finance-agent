@@ -38,6 +38,10 @@ export async function retryFetch(
     wait?: typeof retryWait;
     retries?: number;
     timeoutMs?: number;
+    /** Limit until the response starts, separate from reading its body. */
+    startTimeoutMs?: number;
+    /** Give up instead of waiting longer than this for one retry. */
+    maxWaitMs?: number;
   } = {},
 ) {
   const signal =
@@ -54,17 +58,29 @@ export async function retryFetch(
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
     let after: string | null = null;
+    const start = new AbortController();
+    const timer =
+      options.startTimeoutMs &&
+      setTimeout(
+        () => start.abort(new DOMException("No response", "TimeoutError")),
+        options.startTimeoutMs,
+      );
     try {
       const response = await send(input, {
         ...init,
         signal: AbortSignal.any([
           ...(signal ? [signal] : []),
+          start.signal,
           AbortSignal.timeout(options.timeoutMs ?? AGENT_READ_TIMEOUT_MS),
         ]),
       });
-      if (!retryStatuses.has(response.status) || attempt >= attempts)
-        return response;
       after = response.headers.get("Retry-After");
+      if (
+        !retryStatuses.has(response.status) ||
+        attempt >= attempts ||
+        (after && retryDelay(attempt, after) > (options.maxWaitMs ?? Infinity))
+      )
+        return response;
       await response.body?.cancel();
     } catch (error) {
       signal?.throwIfAborted();
@@ -77,6 +93,8 @@ export async function retryFetch(
         )
       )
         throw error;
+    } finally {
+      clearTimeout(timer);
     }
     await (options.wait || retryWait)(
       retryDelay(attempt, after),

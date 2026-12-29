@@ -2,6 +2,7 @@ import type { MastraDBMessage } from "@mastra/core/memory";
 import type { FinanceActionStore } from "./finance-actions.js";
 import { AgentError } from "./errors.js";
 import { messageText } from "./conversation-memory.js";
+import { MAX_AUTOMATIC_CHANGES } from "../vendor/src/utils/agent-policy.js";
 
 type TaskProgress = { request: string; applied: Record<string, number> };
 
@@ -38,6 +39,7 @@ export async function verifiedActionContext(
         tool: proposal.change.tool,
         arguments: proposal.change.arguments,
         status: proposal.status,
+        ...(proposal.reason ? { reason: proposal.reason } : {}),
       };
     }),
   );
@@ -52,6 +54,7 @@ export async function claimTaskContinuation(
   resource: string,
   threadId: string,
   proposalId: string,
+  automatic = false,
 ) {
   const latest = messages.at(-1);
   if (
@@ -82,6 +85,11 @@ export async function claimTaskContinuation(
   };
   progress.applied[proposal.change.tool] =
     (progress.applied[proposal.change.tool] || 0) + 1;
+  // Without a click per change, only this stops a model that never finishes.
+  const limitReached =
+    automatic &&
+    Object.values(progress.applied).reduce((sum, count) => sum + count, 0) >=
+      MAX_AUTOMATIC_CHANGES;
   if (!(await actions.claimContinuation(key)))
     throw new AgentError(
       409,
@@ -91,11 +99,16 @@ export async function claimTaskContinuation(
   return {
     id: `continuation-${proposalId}`,
     role: "user" as const,
+    limitReached,
     metadata: { continuationTask: progress },
     parts: [
       {
         type: "text" as const,
-        text: `Sistem telah memverifikasi penyimpanan usulan terakhir. Lanjutkan bagian tugas pengguna yang masih tersisa dengan pratinjau berikutnya. Jika seluruh tugas sudah selesai, berikan ringkasan akhir dan berhenti. Jangan mengulang perubahan yang sudah tersimpan atau menambah jumlah tugas. Jika jumlah belum jelas, minta pengguna menentukannya.
+        text: `Sistem telah memverifikasi penyimpanan usulan terakhir. ${
+          limitReached
+            ? `Batas ${MAX_AUTOMATIC_CHANGES} perubahan otomatis untuk satu permintaan sudah tercapai. Jangan membuat usulan lagi. Ringkas yang sudah tersimpan dan yang belum, lalu minta pengguna mengirim pesan baru bila ingin meneruskan sisanya.`
+            : "Lanjutkan bagian tugas pengguna yang masih tersisa dengan pratinjau berikutnya. Jika seluruh tugas sudah selesai, berikan ringkasan akhir dan berhenti. Jangan mengulang perubahan yang sudah tersimpan atau menambah jumlah tugas. Jika jumlah belum jelas, minta pengguna menentukannya."
+        }
 
 Tugas pengguna yang sedang dilanjutkan (kutipan):
 ${progress.request

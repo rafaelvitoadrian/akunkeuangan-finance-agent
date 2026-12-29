@@ -1,9 +1,9 @@
+import { explicitAllAccountsRequest } from "../src/account-scope.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { RequestContext } from "@mastra/core/request-context";
 import { noopObserve } from "@mastra/core/tools";
 import {
-  explicitAllAccountsRequest,
   spendingSummary,
   listTransactions,
   financeTools,
@@ -138,7 +138,9 @@ test("tool schemas reject calendar errors, reversed periods and unexpected execu
   ])
     await assert.rejects(spendingSummary(client, value));
   assert.deepEqual(Object.keys(financeTools()).sort(), [
+    "compare_periods",
     "find_accounts",
+    "get_balances",
     "get_spending_summary",
     "list_categories",
     "list_transactions",
@@ -181,6 +183,7 @@ test("finance tools discover accounts before fetching only the selected scope", 
       total: 1,
       items: [{ id: 1, name: "Utama", accountNumberSuffix: "7890" }],
       nextOffset: null,
+      accountsAvailable: 2,
     },
   );
   assert.deepEqual(requested, ["accounts"]);

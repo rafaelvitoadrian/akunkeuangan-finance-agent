@@ -11,6 +11,7 @@ import { localFinanceActions } from "../src/finance-actions.js";
 import { localAttachments } from "../src/attachment-store.js";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { localRateLimiter } from "../src/security.js";
+import { AgentError } from "../src/errors.js";
 import type { FinanceClient } from "../src/financial-tracker.js";
 
 process.env.MASTRA_TELEMETRY_DISABLED = "true";
@@ -55,7 +56,11 @@ const usage = {
   outputTokens: { total: 10, text: 10, reasoning: 0 },
 };
 
-async function fixture(t: any, toolCall: boolean | "write" = false) {
+async function fixture(
+  t: any,
+  toolCall: boolean | "write" = false,
+  overrides: Partial<Parameters<typeof createAgentHandler>[1]> = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), "akun-agent-test-"));
   const storage = new LibSQLStore({
     id: crypto.randomUUID(),
@@ -139,6 +144,7 @@ async function fixture(t: any, toolCall: boolean | "write" = false) {
       principal: credential,
       resource: credential === token ? "resource-a" : "resource-b",
     }),
+    permissions: async () => ({ "ai chatbot": 2 }),
     client: () => ({
       ...client,
       accounts: () => {
@@ -146,6 +152,7 @@ async function fixture(t: any, toolCall: boolean | "write" = false) {
         return client.accounts();
       },
     }),
+    ...overrides,
   });
   t.after(async () => {
     await runtime.memory.settled();
@@ -650,4 +657,118 @@ test("OCR uses the streaming provider with image input, no finance tools, and a 
   assert(!prompt.includes(token));
   assert(!options.tools?.length);
   assert.equal(options.maxOutputTokens, 6000);
+});
+
+test("chat follows the AI Chatbot permission: View reads history, Initiate sends, anyone may delete", async (t) => {
+  let level = 2;
+  const { handler, model } = await fixture(t, false, {
+    permissions: async () => ({ "ai chatbot": level }),
+  });
+  const { threadId } = (await (
+    await handler(request("/threads", "POST", {}))
+  ).json()) as any;
+  const chat = () =>
+    handler(
+      request("/chat", "POST", {
+        threadId,
+        messages: [{ role: "user", parts: [{ type: "text", text: "Halo" }] }],
+      }),
+    );
+  level = 1;
+  assert.equal((await handler(request("/threads"))).status, 200);
+  assert.equal((await chat()).status, 403);
+  level = 0;
+  const refused = await handler(request("/threads"));
+  assert.equal(((await refused.json()) as any).code, "CHAT_FORBIDDEN");
+  assert.equal(model.doStreamCalls.length, 0);
+  assert.equal(
+    (await handler(request(`/threads/${threadId}`, "DELETE"))).status,
+    204,
+  );
+});
+
+test("a used-up daily limit refuses the message before it is stored or sent to the model", async (t) => {
+  let left = 1;
+  const { handler, model } = await fixture(t, false, {
+    dailyLimit: async () => {
+      if (!left--) throw new AgentError(429, "DAILY_LIMIT", "Batas harian");
+    },
+  });
+  const { threadId } = (await (
+    await handler(request("/threads", "POST", {}))
+  ).json()) as any;
+  const chat = (id: string) =>
+    handler(
+      request("/chat", "POST", {
+        threadId,
+        messages: [{ id, role: "user", parts: [{ type: "text", text: id }] }],
+      }),
+    );
+  assert.match(await (await chat("pertama")).text(), /text-delta/);
+  assert.equal((await chat("kedua")).status, 429);
+  assert.equal(model.doStreamCalls.length, 1);
+  assert(
+    !(await (await handler(request(`/threads/${threadId}`))).text()).includes(
+      "kedua",
+    ),
+  );
+});
+
+test("the health check reports a failing model and stays public without leaking details", async (t) => {
+  let failure: unknown;
+  const { handler } = await fixture(t, false, {
+    health: async (probe) => {
+      failure = await probe().then(
+        () => null,
+        (error) => error,
+      );
+      return { ok: !failure, code: failure ? "PROVIDER_AUTH" : null, checkedAt: 1 };
+    },
+  });
+  const health = () =>
+    handler(new Request("https://app.invalid/__akun/agent/health"));
+  const up = await health();
+  assert.deepEqual(
+    [up.status, ((await up.json()) as any).status],
+    [200, "UP"],
+  );
+  const down = await createAgentHandler(env, {
+    runtime: async () =>
+      ({ ready: Promise.resolve(), probeModel: async () => { throw new Error("secret-key"); } }) as any,
+    rateLimit: localRateLimiter(),
+    health: async (probe) => {
+      await assert.rejects(probe());
+      return { ok: false, code: "PROVIDER_AUTH", checkedAt: 1 };
+    },
+  })(new Request("https://app.invalid/__akun/agent/health"));
+  const body = await down.text();
+  assert.equal(down.status, 503);
+  assert.match(body, /DOWN/);
+  assert(!body.includes("secret-key"));
+});
+
+test("allowed sites on another address can read answers, other sites cannot", async () => {
+  const handler = createAgentHandler(
+    { ...env, AGENT_ALLOWED_ORIGINS: "https://web.invalid" },
+    { runtime: async () => { throw new Error(); }, rateLimit: localRateLimiter() },
+  );
+  const ask = (origin: string, method = "GET") =>
+    handler(
+      new Request("https://app.invalid/__akun/agent/threads", {
+        method,
+        headers: { Origin: origin },
+      }),
+    );
+  const allowed = await ask("https://web.invalid");
+  assert.equal(allowed.status, 401);
+  assert.equal(
+    allowed.headers.get("Access-Control-Allow-Origin"),
+    "https://web.invalid",
+  );
+  const preflight = await ask("https://web.invalid", "OPTIONS");
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get("Access-Control-Allow-Headers")!, /X-File-Name/);
+  const other = await ask("https://evil.invalid");
+  assert.equal(other.status, 403);
+  assert.equal(other.headers.get("Access-Control-Allow-Origin"), null);
 });

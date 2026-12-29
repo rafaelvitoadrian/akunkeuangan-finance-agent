@@ -3,55 +3,54 @@ import { createAgentHandler } from "./handler.js";
 import { modelConfig } from "./config.js";
 import { createRuntime } from "./runtime.js";
 import type { FinanceRuntime } from "./runtime.js";
-import { d1RateLimiter } from "./security.js";
 import type { AgentEnv } from "./security.js";
-import { d1FinanceActions } from "./finance-actions.js";
-import { d1Attachments } from "./attachment-store.js";
+import { databaseServices } from "./services.js";
+import { deleteOldConversations } from "./retention.js";
 
+type WorkerEnv = AgentEnv & { DB: D1Database };
 let current:
-  | {
-      db: D1Database;
-      model: string;
-      visionModel?: string;
-      base: string;
-      key: string;
-      runtime: FinanceRuntime;
-    }
+  { db: D1Database; config: string; runtime: FinanceRuntime } | undefined;
+let stores:
+  | { db: D1Database; services: ReturnType<typeof databaseServices> }
   | undefined;
+
+function openRuntime(env: WorkerEnv) {
+  const model = modelConfig(env);
+  const config = JSON.stringify(model);
+  if (!current || current.db !== env.DB || current.config !== config) {
+    const storage = new D1Store({
+      id: "finance-memory",
+      binding: env.DB,
+      tablePrefix: "finance_",
+    });
+    current = { db: env.DB, config, runtime: createRuntime(storage, model) };
+  }
+  return current.runtime;
+}
+
+function openServices(env: WorkerEnv) {
+  if (stores?.db !== env.DB)
+    stores = { db: env.DB, services: databaseServices(env.DB, env) };
+  return stores.services;
+}
+
 export default {
-  fetch(request: Request, env: AgentEnv & { DB: D1Database }) {
+  fetch(request: Request, env: WorkerEnv) {
     return createAgentHandler(env, {
+      ...openServices(env),
       runtime: async () => {
-        const config = modelConfig(env);
-        if (!config.apiKey || !config.model || !config.baseURL)
+        const { apiKey, model, baseURL } = modelConfig(env);
+        if (!apiKey || !model || !baseURL)
           throw new Error("Model not configured");
-        if (
-          !current ||
-          current.db !== env.DB ||
-          current.model !== config.model ||
-          current.visionModel !== config.visionModel ||
-          current.base !== config.baseURL ||
-          current.key !== config.apiKey
-        ) {
-          const storage = new D1Store({
-            id: "finance-memory",
-            binding: env.DB,
-            tablePrefix: "finance_",
-          });
-          current = {
-            db: env.DB,
-            model: config.model,
-            visionModel: config.visionModel,
-            base: config.baseURL,
-            key: config.apiKey,
-            runtime: createRuntime(storage, config),
-          };
-        }
-        return current.runtime;
+        return openRuntime(env);
       },
-      rateLimit: d1RateLimiter(env.DB),
-      actions: d1FinanceActions(env.DB),
-      attachments: d1Attachments(env.DB),
     })(request);
+  },
+  /** Daily at 02:20 in Jakarta, see `triggers` in wrangler.jsonc. */
+  async scheduled(_event: unknown, env: WorkerEnv) {
+    const { memory, ready } = openRuntime(env);
+    await ready;
+    const { actions, attachments } = openServices(env);
+    await deleteOldConversations(env, memory, actions, attachments);
   },
 };

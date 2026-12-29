@@ -24,6 +24,7 @@ test("long tasks retain the original request and verified progress after the his
       "input",
     )
     .get.all.db();
+  const limits: boolean[] = [];
   for (let index = 1; index <= 20; index++) {
     const id = crypto.randomUUID();
     await actions.put({
@@ -69,6 +70,7 @@ test("long tasks retain the original request and verified progress after the his
       resource,
       threadId,
       id,
+      true,
     );
     assert.equal(
       continuation.metadata.continuationTask.request,
@@ -78,12 +80,76 @@ test("long tasks retain the original request and verified progress after the his
       create_transaction: index,
     });
     assert.match(continuation.parts[0].text, /Buat 20 transaksi acak/);
+    limits.push(continuation.limitReached);
+    const { limitReached: _, ...turn } = continuation;
     messages.push(
       ...new MessageList({ threadId, resourceId: resource })
-        .add(continuation, "input")
+        .add(turn, "input")
         .get.all.db(),
     );
     messages = messages.slice(-24);
   }
   assert(!messages.some((message) => message.id === "user-original"));
+  assert.equal(limits.filter(Boolean).length, 0);
+});
+
+test("automatic saving stops at the limit, while changes the user approves do not", async () => {
+  const actions = localFinanceActions();
+  const threadId = crypto.randomUUID();
+  const claim = async (applied: number, automatic: boolean) => {
+    const id = crypto.randomUUID();
+    await actions.put({
+      id,
+      resource: "owner",
+      threadId,
+      change: { tool: "create_account", arguments: { name: "A", accountType: 1 } },
+      fingerprint: "fixture",
+      expiresAt: Date.now() + 60_000,
+      status: "applied",
+    });
+    const list = new MessageList({ threadId, resourceId: "owner" });
+    list.add(
+      {
+        id: "continuation-before",
+        role: "user",
+        metadata: {
+          continuationTask: {
+            request: "Buat banyak rekening",
+            applied: { create_account: applied },
+          },
+        },
+        parts: [{ type: "text", text: "lanjut" }],
+      } as any,
+      "input",
+    );
+    list.add(
+      {
+        id: `assistant-${id}`,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-prepare_finance_change",
+            state: "output-available",
+            toolCallId: id,
+            input: {},
+            output: { proposalId: id },
+          },
+        ],
+      } as any,
+      "response",
+    );
+    return claimTaskContinuation(
+      list.get.all.db(),
+      actions,
+      "owner",
+      threadId,
+      id,
+      automatic,
+    );
+  };
+  assert.equal((await claim(23, true)).limitReached, false);
+  const last = await claim(24, true);
+  assert.equal(last.limitReached, true);
+  assert.match(last.parts[0].text, /Jangan membuat usulan lagi/);
+  assert.equal((await claim(24, false)).limitReached, false);
 });

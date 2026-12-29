@@ -1,6 +1,6 @@
 # akunkeuangan-finance-agent
 
-Tebby adalah agent keuangan Mastra yang berjalan pada Cloudflare Workers dengan D1. Repository ini mandiri: instalasi, tes, build, dan deployment tidak memerlukan checkout frontend.
+Tebby adalah agent keuangan Mastra yang berjalan pada Cloudflare Workers dengan D1, atau di server sendiri lewat [image Docker](docs/DOCKER.md). Repository ini mandiri: instalasi, tes, build, dan deployment tidak memerlukan checkout frontend.
 
 ## Mulai di laptop lain
 
@@ -24,11 +24,15 @@ Isi konfigurasi provider di .env menggunakan AKUN_AI_CUSTOM_BASE__URL, AKUN_AI_C
 - src/tools.ts dan src/mcp-finance.ts: baca rekening, kategori, transaksi dan ringkasan.
 - src/finance-actions.ts dan src/task-continuation.ts: proposal perubahan dan kelanjutan tugas.
 - src/attachment-*.ts dan src/attachments.ts: validasi PDF/foto, penyimpanan dan tool dokumen.
-- src/node.ts dan src/mastra/: server Node lokal dan Studio.
+- src/account-scope.ts: arti "semua rekening" dan pencarian nama rekening.
+- src/access.ts, src/identity.ts, src/health.ts, src/retention.ts: izin AI Chatbot, pemilik riwayat, pemeriksaan model dan penghapusan percakapan lama.
+- src/services.ts dan src/sqlite.ts: penyimpanan yang sama untuk D1 (Cloudflare) dan SQLite (server sendiri).
+- src/node.ts dan src/mastra/: server untuk Docker dan laptop, serta Studio.
+- Dockerfile dan docker/: image serta contoh Compose.
 - vendor/: salinan modul kompatibilitas MCP, DTO, konfigurasi dan izin yang dahulu berada di frontend. Semua impor mengarah ke dalam repository ini. File CommonJS dan ESM memiliki package scope sendiri.
 - migrations/: migrasi D1 yang mempertahankan database produksi yang sama.
 - tests/: fixture dan regresi agent, auth, D1, OCR, retry dan tools. Tes service binding frontend tetap dimiliki repository frontend.
-- .github/workflows/deploy.yml: verifikasi dan deployment otomatis.
+- .github/workflows/: deploy Cloudflare, pembuatan image Docker, dan pemeriksaan berkala bahwa Tebby menjawab.
 
 ## Pengujian
 
@@ -52,9 +56,23 @@ npm run deploy
 
 keep_vars mempertahankan konfigurasi remote dan secret provider. Jangan menaruh API key dalam wrangler.jsonc, source, atau commit. .env, .dev.vars, data, build, dan database diabaikan Git.
 
+## Batas dan penyimpanan
+
+| Variabel | Bawaan | Arti |
+| --- | --- | --- |
+| AGENT_DAILY_MESSAGES | 200 | Pesan dan unggahan per pengguna per hari. 0 = tanpa batas |
+| AGENT_RETENTION_DAYS | 365 | Percakapan tanpa aktivitas selama ini dihapus permanen, sekali sehari. 0 = simpan terus. Data keuangan tidak tersentuh |
+| AGENT_MAX_ACCOUNTS | 40 (Docker: 200) | Rekening yang boleh dijumlahkan sekaligus |
+| AGENT_FALLBACK_MODEL | kosong | Model cadangan bila model utama gagal sebelum menjawab |
+| AGENT_FALLBACK_BASE_URL, AGENT_FALLBACK_API_KEY | provider utama | Isi bila model cadangan ada di layanan lain |
+
+Chat memerlukan izin AI Chatbot: View untuk membaca riwayat, Initiate untuk mengirim pesan. Mode simpan otomatis berhenti setelah 25 perubahan per permintaan.
+
+`GET /__akun/agent/health` menanyai model dan menjawab 503 bila model tidak menjawab. Hasilnya disimpan 5 menit (1 menit bila gagal), jadi alamat ini aman dibuka publik.
+
 ## CI/CD GitHub
 
-Pull request menjalankan npm ci, TypeScript, tes dan dry-run build. Push ke main atau workflow_dispatch pada main menjalankan verifikasi yang sama, lalu migrasi D1, deploy Worker, dan smoke test publik. Deployment diserialkan agar tidak saling menimpa. Pull request tidak mendapat kredensial deploy.
+Pull request menjalankan npm ci, TypeScript, tes dan dry-run build. Push ke main atau workflow_dispatch pada main menjalankan verifikasi yang sama, lalu migrasi D1, deploy Worker, dan smoke test publik yang juga memastikan model menjawab. Workflow monitor.yml mengulang smoke test itu tiap 3 jam; GitHub mengirim email bila gagal. Push ke main dan tag v* juga menerbitkan image Docker, lihat docs/DOCKER.md. Deployment diserialkan agar tidak saling menimpa. Pull request tidak mendapat kredensial deploy.
 
 Repository variable CLOUDFLARE_ACCOUNT_ID harus berisi akun Cloudflare tujuan. Repository Actions secret CLOUDFLARE_API_TOKEN harus memakai token Cloudflare dengan izin Workers Scripts Edit dan D1 Edit untuk akun tersebut. Sesi OAuth wrangler login dari laptop bukan kredensial CI dan tidak disalin ke GitHub. Secret provider model tetap berada di Worker, tidak diperlukan dalam GitHub Actions.
 

@@ -11,6 +11,7 @@
     "test": "tsx --test tests/*.test.ts",
     "test:provider": "tsx tests/provider-live.ts",
     "build": "wrangler deploy --dry-run --outdir dist",
+    "build:server": "node scripts/build-server.mjs",
     "dev:workers": "wrangler dev --local --port 4112",
     "studio": "tsx src/studio.ts",
     "deploy": "wrangler deploy",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.74",
+    "@libsql/client": "0.18.0",
     "@mastra/ai-sdk": "1.11.1",
     "@mastra/cloudflare-d1": "1.4.3",
     "@mastra/core": "1.78.0",
@@ -39,6 +41,7 @@
     "@cloudflare/workers-types": "4.20260702.1",
     "@types/node": "^24.0.0",
     "@types/pngjs": "6.0.5",
+    "esbuild": "0.28.2",
     "mastra": "1.34.2",
     "miniflare": "5.20261012.1-beta",
     "tsx": "^4.20.0",

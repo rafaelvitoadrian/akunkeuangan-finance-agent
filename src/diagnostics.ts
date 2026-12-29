@@ -35,7 +35,7 @@ export function diagnose(error: unknown) {
       : [402, 429].includes(status || 0)
         ? "PROVIDER_QUOTA_OR_RATE_LIMIT"
         : status
-          ? "UPSTREAM_ERROR"
+          ? "PROVIDER_UNAVAILABLE"
           : "AGENT_UNAVAILABLE");
   return { code, upstreamStatus: status, known };
 }

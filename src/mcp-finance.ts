@@ -255,11 +255,24 @@ function fetchFinance(session: FinanceSession, signal: AbortSignal) {
 export function createMcpFinanceClient(
   session: FinanceSession,
   signal: AbortSignal,
+  options: {
+    permissions?: ReturnType<typeof permissionIndex>;
+    accountLimit?: number;
+  } = {},
 ): FinanceClient {
   const read = fetchFinance(session, signal);
-  let permissions: Promise<ReturnType<typeof permissionIndex>> | undefined;
+  let permissions: Promise<ReturnType<typeof permissionIndex>> | undefined =
+    options.permissions && Promise.resolve(options.permissions);
   let accountRead:
-    Promise<{ id: number; name: string; accountNumber?: string }[]> | undefined;
+    | Promise<
+        {
+          id: number;
+          name: string;
+          accountNumber?: string;
+          saldo?: string | number;
+        }[]
+      >
+    | undefined;
   let lastTransactions:
     { key: string; rows: Promise<Transaction[]> } | undefined;
   let hasReport = true;
@@ -290,6 +303,8 @@ export function createMcpFinanceClient(
             Number.isSafeInteger(accountNumber)) && {
             accountNumber: String(accountNumber).slice(0, 120),
           }),
+          ...((typeof account.saldo === "string" ||
+            typeof account.saldo === "number") && { saldo: account.saldo }),
         };
       });
       if (new Set(normalized.map((row) => row.id)).size !== normalized.length)
@@ -559,6 +574,7 @@ export function createMcpFinanceClient(
   };
 
   return {
+    accountLimit: options.accountLimit,
     accounts: async () => (await call("list_accounts", {})).rows,
     categories: async (accountId) =>
       (await call("list_categories", { accountId })).rows,

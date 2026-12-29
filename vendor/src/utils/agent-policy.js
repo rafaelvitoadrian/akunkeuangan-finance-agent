@@ -1,6 +1,11 @@
 export const AGENT_REQUEST_TIMEOUT_MS = 300_000;
 export const AGENT_READ_TIMEOUT_MS = 60_000;
-export const AGENT_MAX_RETRIES = 10;
+export const AGENT_MAX_RETRIES = 3;
+// A model that has not started to answer by then is treated as down.
+export const PROVIDER_START_TIMEOUT_MS = 60_000;
+export const PROVIDER_RETRIES = 2;
+// Changes saved without a click before the user has to ask again.
+export const MAX_AUTOMATIC_CHANGES = 25;
 export const approvalModes = [
   {
     value: "ask",
