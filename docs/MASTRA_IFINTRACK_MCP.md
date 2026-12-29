@@ -18,8 +18,23 @@ Pilihan persetujuan tersimpan dalam metadata thread milik sesi: `ask` meminta se
 
 - Produksi menggunakan `https://api-ifintrack.rafaelvito.online` sebagai backend Mastra dan Server bawaan di layar login. Sesi Mastra memeriksa Bearer pada origin yang sama dengan tempat pengguna masuk. Jika browser masih menyimpan Server lama, pilih Server baru saat login kembali. Percakapan tetap dipisah berdasarkan backend dan identitas terverifikasi.
 - Worker menyusun konteks Markdown dari pesan yang tersimpan pada percakapan pengguna. Maksimum 16 pesan terakhir dan 5.000 karakter. Riwayat lengkap untuk tampilan chat tetap disimpan di D1. Output tool historis tidak dimasukkan ulang ke prompt.
-- Mastra mencari rekening sebelum membaca kategori atau transaksi. Daftar transaksi dibatasi pada rekening terpilih dan difilter menurut periode serta kriteria pertanyaan. Endpoint backend saat ini masih dapat mengembalikan satu daftar penuh untuk rekening tersebut. Worker menghitung ringkasan lokal dan membatasi daftar yang dikirim ke router hingga 25 hasil per halaman. Cakupan semua rekening hanya dipakai untuk ringkasan yang diminta secara eksplisit.
+- Mastra mencari rekening sebelum membaca kategori atau transaksi. Daftar transaksi dibatasi pada rekening terpilih dan difilter menurut periode serta kriteria pertanyaan. Lihat **Pembacaan data besar** untuk pembagian kerja antara backend dan Worker. Daftar yang dikirim ke router dibatasi 25 hasil per halaman. Cakupan semua rekening hanya dipakai untuk ringkasan yang diminta secara eksplisit.
 - Tambah dan edit rekening, kategori, serta transaksi tersedia melalui kartu usulan. Penyimpanan memerlukan **Setujui dan simpan**. Worker memeriksa izin Initiate dan snapshot terbaru, lalu mengklaim keputusan di D1 sebelum mengirim satu request tulis. Bila hasil simpan belum pasti, status dapat diperiksa tanpa mengulang operasi.
+
+## Pembacaan data besar
+
+| Pertanyaan | Permintaan ke backend | Batas |
+| --- | --- | --- |
+| Total per periode, kategori, atau arah | `GET /api/v1/transaksikeuangan/report` | Tidak bergantung pada jumlah transaksi |
+| Daftar transaksi per periode atau kategori | `GET /api/v1/transaksikeuangan/lists` dengan `page`/`limit` | Satu halaman, maksimal 200 baris |
+| Pencarian nama | `lists` dengan `search` dan periode, lalu dicocokkan persis di Worker | 8 MB atau 10.000 baris hasil per rekening |
+| Daftar per arah (masuk/keluar) | `lists` dengan periode, lalu disaring di Worker | 8 MB atau 10.000 transaksi per rekening dalam periode itu |
+
+- Arah transaksi mengikuti jenis kategori, sedangkan filter `jenis` pada `lists` membaca kolom transaksi. Karena itu daftar per arah disaring di Worker.
+- Backend tanpa `report` (HTTP 404/405) atau tanpa `pagination` tetap dibaca dengan cara lama beserta batasnya.
+- Jumlah transaksi di laporan harus sama dengan jumlah per kategori, dan isi halaman harus sesuai `total`. Jika tidak, atau jika ada transaksi yang nominal atau arahnya tidak valid, analisis dibatalkan.
+- Transaksi tanpa tanggal tidak termasuk periode mana pun, sama seperti laporan di aplikasi.
+- `report_transactions` adalah tambahan di luar registry upstream. Tool ini memerlukan izin View untuk rekening, kategori, dan transaksi.
 
 ## Kelanjutan tugas Tebby
 
@@ -42,8 +57,8 @@ Adapter membaca rekening, kategori, dan transaksi melalui implementasi MCP di da
 `agent-service/src/mcp-finance.ts` mengadaptasi tiga operasi baca dari registry iFintrack dan endpoint backend yang dipakainya. Client dan server melakukan inisialisasi dan panggilan tool melalui `InMemoryTransport` dari SDK MCP resmi versi 1.32.2, sesuai lockfile upstream. Express dan transport HTTP upstream digunakan sebagai referensi untuk autentikasi, sedangkan adapter berjalan pada runtime Web Cloudflare Workers. [Registry iFintrack](https://github.com/rafaelvitoadrian/mcp-ifintrack/blob/d59cfb3f8cccdc2a1a8e24368d8179a4b47a77fe/server/src/tools/registry.ts)
 
 1. Pengguna login lewat aplikasi. Worker memverifikasi Bearer sesi pada backend yang sudah diizinkan, kemudian memasangnya hanya pada client baca untuk permintaan tersebut.
-2. Server MCP internal memeriksa level minimal View dan kepemilikan rekening. Registry internal berisi `list_accounts`, `list_categories`, dan `list_transactions`.
-3. Mastra menerima data lengkap dari tiga operasi itu, lalu menghitung ringkasan desimal atau membatasi halaman daftar yang ditampilkan. Respons backend parsial, terpotong, salah format, atau salah kepemilikan menghentikan pembacaan.
+2. Server MCP internal memeriksa level minimal View dan kepemilikan rekening. Registry internal berisi `list_accounts`, `list_categories`, `list_transactions`, dan `report_transactions`.
+3. Mastra menerima total dari laporan backend atau satu halaman daftar, dan hanya membaca seluruh baris bila diperlukan (lihat **Pembacaan data besar**). Respons backend parsial, terpotong, salah format, atau salah kepemilikan menghentikan pembacaan.
 
 Token tetap berada di memori permintaan Worker dan header ke origin backend sesi. Pengguna memakai login aplikasi yang sudah ada dan tidak perlu mengisi kredensial tambahan. Client backend menolak redirect dan tidak mengambil alamat host dari argumen tool. Proses MCP internal tidak memiliki route publik sendiri. Panggilan tulis pada chat lama tetap menggunakan mekanisme persetujuan aplikasi.
 

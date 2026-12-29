@@ -3,6 +3,7 @@ import { z } from "zod";
 import { decimalText, money, zero } from "./money.js";
 import type { FinanceClient, Transaction } from "./financial-tracker.js";
 import { AgentError } from "./errors.js";
+import { MAX_PAGE_ROWS } from "./mcp-finance.js";
 
 const date = z
   .string()
@@ -150,11 +151,9 @@ function transactionDate(value: unknown, localTime: Intl.DateTimeFormat) {
     : null;
 }
 
-async function readRows(
-  client: FinanceClient,
-  input: z.infer<typeof summaryInput>,
-  timezone: string,
-) {
+type Filters = z.infer<typeof summaryInput>;
+
+async function accountScope(client: FinanceClient, input: Filters) {
   const owned = await client.accounts();
   const accounts =
     input.allAccounts === true
@@ -179,14 +178,27 @@ async function readRows(
       : null,
     accountCount: accounts.length,
   };
-  const query = searchKey(input.query);
-  const result: {
-    row: Transaction;
-    date: string;
-    account: string;
-    category: string;
-    type: number;
-  }[] = [];
+  return { accounts, scope };
+}
+
+async function accountCategories(
+  client: FinanceClient,
+  accountId: number,
+  categoryId?: number,
+) {
+  const rows = await client.categories(accountId);
+  const map = new Map(rows.map((row) => [Number(row.id), row]));
+  if (categoryId && !map.has(categoryId))
+    throw new AgentError(
+      404,
+      "CATEGORY_NOT_FOUND",
+      "Kategori tidak ditemukan pada rekening tersebut.",
+    );
+  return map;
+}
+
+/** Adds the calendar date, direction and names shown to the user. */
+function transactionReader(timezone: string) {
   const localTime = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
     year: "numeric",
@@ -197,55 +209,82 @@ async function readRows(
     second: "2-digit",
     hourCycle: "h23",
   });
+  return (row: Transaction, account: any, categories: Map<number, any>) => {
+    const date = transactionDate(row.transactionDate, localTime);
+    if (!date)
+      throw new AgentError(
+        502,
+        "TRANSACTION_DATE_INVALID",
+        "Ada transaksi dengan tanggal yang tidak dapat dibaca. Periksa data transaksi sebelum meminta total lengkap.",
+      );
+    const category = categories.get(Number(row.category?.id));
+    // Match the application's report classification, without its float sums.
+    const categoryType = Number(category?.category_type);
+    const type = [1, 2].includes(categoryType)
+      ? categoryType
+      : Number(row.jenis);
+    if (![1, 2].includes(type))
+      throw new Error("Arah transaksi tidak diketahui.");
+    return {
+      row,
+      date,
+      type,
+      account: String(account.name || "Rekening").slice(0, 120),
+      category: String(category?.category_name || "Tanpa kategori").slice(
+        0,
+        120,
+      ),
+    };
+  };
+}
+
+function periodFilter({ from, to, categoryId, query }: Filters) {
+  // The server matches the text as written, in more fields than the name. One
+  // plain word finds every name the exact check in readRows can accept, even
+  // when spacing or accents differ.
+  const [search] = searchKey(query)
+    .split(" ")
+    .filter((word) => /^[!-~]+$/.test(word))
+    .sort((a, b) => b.length - a.length);
+  return {
+    from,
+    to,
+    ...(categoryId && { categoryId }),
+    ...(search && { search }),
+  };
+}
+
+function matchesDirection(type: number, direction: Filters["direction"]) {
+  return !direction || (type === 1 ? "income" : "expense") === direction;
+}
+
+/** Reads the transactions themselves. Servers may ignore the period, so every
+ * filter is applied here as well. `complete` holds rows that were already read. */
+async function readRows(
+  client: FinanceClient,
+  input: Filters,
+  timezone: string,
+  complete?: Transaction[],
+) {
+  const { accounts, scope } = await accountScope(client, input);
+  const query = searchKey(input.query);
+  const describe = transactionReader(timezone);
+  const result: ReturnType<typeof describe>[] = [];
   for (const account of accounts) {
     const id = Number(account.id);
     const [rows, categories] = await Promise.all([
-      client.transactions(id),
-      client.categories(id),
+      complete ?? client.transactions(id, periodFilter(input)),
+      accountCategories(client, id, input.categoryId),
     ]);
-    const map = new Map(categories.map((row) => [Number(row.id), row]));
-    if (input.categoryId && !map.has(input.categoryId))
-      throw new AgentError(
-        404,
-        "CATEGORY_NOT_FOUND",
-        "Kategori tidak ditemukan pada rekening tersebut.",
-      );
     for (const row of rows) {
       if (input.categoryId && Number(row.category?.id) !== input.categoryId)
         continue;
       if (query && !searchKey(row.name).includes(query)) continue;
-      const datetime = transactionDate(row.transactionDate, localTime);
-      if (!datetime)
-        throw new AgentError(
-          502,
-          "TRANSACTION_DATE_INVALID",
-          "Ada transaksi dengan tanggal yang tidak dapat dibaca. Periksa data transaksi sebelum meminta total lengkap.",
-        );
-      const day = datetime.slice(0, 10);
+      const entry = describe(row, account, categories);
+      const day = entry.date.slice(0, 10);
       if (day < input.from || day > input.to) continue;
-      const category = map.get(Number(row.category?.id));
-      // Match the application's report classification, without its float sums.
-      const categoryType = Number(category?.category_type);
-      const type = [1, 2].includes(categoryType)
-        ? categoryType
-        : Number(row.jenis);
-      if (![1, 2].includes(type))
-        throw new Error("Arah transaksi tidak diketahui.");
-      if (
-        input.direction &&
-        (type === 1 ? "income" : "expense") !== input.direction
-      )
-        continue;
-      result.push({
-        row,
-        date: datetime,
-        type,
-        account: String(account.name || "Rekening").slice(0, 120),
-        category: String(category?.category_name || "Tanpa kategori").slice(
-          0,
-          120,
-        ),
-      });
+      if (!matchesDirection(entry.type, input.direction)) continue;
+      result.push(entry);
       if (result.length > 20_000)
         throw new Error("Data melewati batas analisis. Pilih satu rekening.");
     }
@@ -253,34 +292,80 @@ async function readRows(
   return { rows: result, scope };
 }
 
+/** Totals computed by the server, whatever the number of transactions. Null when
+ * a name filter is used or the server has no report. */
+async function reportTotals(client: FinanceClient, input: Filters) {
+  if (searchKey(input.query) || !client.transactionReport) return null;
+  const { accounts, scope } = await accountScope(client, input);
+  const entries = [];
+  for (const account of accounts) {
+    const id = Number(account.id);
+    if (input.categoryId)
+      await accountCategories(client, id, input.categoryId);
+    const report = await client.transactionReport(id, {
+      from: input.from,
+      to: input.to,
+    });
+    if (!report) return null;
+    for (const entry of report) {
+      if (input.categoryId && entry.categoryId !== input.categoryId) continue;
+      if (!matchesDirection(entry.type, input.direction)) continue;
+      entries.push({
+        type: entry.type,
+        category: entry.categoryName,
+        amount: money(entry.total),
+        count: entry.count,
+      });
+    }
+  }
+  return { entries, scope };
+}
+
+async function rowTotals(
+  client: FinanceClient,
+  input: Filters,
+  timezone: string,
+) {
+  const { rows, scope } = await readRows(client, input, timezone);
+  return {
+    entries: rows.map(({ row, type, category }) => ({
+      type,
+      category,
+      amount: money(row.nominal),
+      count: 1,
+    })),
+    scope,
+  };
+}
+
 export async function spendingSummary(
   client: FinanceClient,
   input: z.infer<typeof summaryInput>,
   timezone = "Asia/Jakarta",
 ) {
-  const { rows, scope } = await readRows(
-    client,
-    summaryInput.parse(input),
-    timezone,
-  );
+  const parsed = summaryInput.parse(input);
+  const { entries, scope } =
+    (await reportTotals(client, parsed)) ??
+    (await rowTotals(client, parsed, timezone));
   let expense = zero(),
     income = zero();
   const categories = new Map<
     string,
     { total: ReturnType<typeof zero>; count: number }
   >();
-  for (const entry of rows) {
-    const amount = money(entry.row.nominal);
-    if (entry.type === 1) income = income.plus(amount);
+  let transactionCount = 0;
+  for (const { type, category, amount, count } of entries) {
+    transactionCount += count;
+    if (type === 1) income = income.plus(amount);
     else {
       expense = expense.plus(amount);
-      const current = categories.get(entry.category) || {
+      const current = categories.get(category) || {
         total: zero(),
         count: 0,
       };
       current.total = current.total.plus(amount);
-      current.count++;
-      categories.set(entry.category, current);
+      current.count += count;
+      categories.set(category, current);
     }
   }
   return {
@@ -288,7 +373,7 @@ export async function spendingSummary(
     to: input.to,
     currency: "IDR" as const,
     scope,
-    transactionCount: rows.length,
+    transactionCount,
     income: decimalText(income),
     expense: decimalText(expense),
     net: decimalText(income.minus(expense)),
@@ -304,40 +389,95 @@ export async function spendingSummary(
   };
 }
 
+/** The smallest server page that contains the whole requested window. */
+function pageAround(offset: number, limit: number) {
+  for (let size = limit; size <= MAX_PAGE_ROWS; size++) {
+    const skip = offset % size;
+    if (skip + limit <= size)
+      return { page: (offset - skip) / size + 1, size, skip };
+  }
+  return null;
+}
+
+/** Lets the server sort and page. The name filter and the direction (which
+ * follows the category) have no exact server equivalent, so those read rows. */
+async function serverPage(
+  client: FinanceClient,
+  input: z.infer<typeof listInput>,
+  timezone: string,
+) {
+  const window = pageAround(input.offset, input.limit);
+  if (
+    !window ||
+    searchKey(input.query) ||
+    input.direction ||
+    !client.transactionPage
+  )
+    return {};
+  const { accounts, scope } = await accountScope(client, input);
+  const [data, categories] = await Promise.all([
+    client.transactionPage(
+      input.accountId,
+      periodFilter(input),
+      window.page,
+      window.size,
+    ),
+    accountCategories(client, input.accountId, input.categoryId),
+  ]);
+  if (data.total === null) return { complete: data.rows };
+  const describe = transactionReader(timezone);
+  return {
+    result: {
+      scope,
+      total: data.total,
+      items: data.rows
+        .slice(window.skip, window.skip + input.limit)
+        .map((row) => describe(row, accounts[0], categories)),
+    },
+  };
+}
+
 export async function listTransactions(
   client: FinanceClient,
   input: z.input<typeof listInput>,
   timezone = "Asia/Jakarta",
 ) {
   const parsed = listInput.parse(input);
-  const { rows, scope } = await readRows(client, parsed, timezone);
-  rows.sort(
-    (a, b) =>
-      b.date.localeCompare(a.date) || Number(b.row.id) - Number(a.row.id),
-  );
+  const { offset, limit } = parsed;
+  const page = await serverPage(client, parsed, timezone);
+  let { total, items, scope } = page.result ?? {
+    total: 0,
+    items: [],
+    scope: undefined,
+  };
+  if (!scope) {
+    const read = await readRows(client, parsed, timezone, page.complete);
+    read.rows.sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) || Number(b.row.id) - Number(a.row.id),
+    );
+    scope = read.scope;
+    total = read.rows.length;
+    items = read.rows.slice(offset, offset + limit);
+  }
   return {
     from: parsed.from,
     to: parsed.to,
     currency: "IDR" as const,
     scope,
-    total: rows.length,
-    offset: parsed.offset,
-    limit: parsed.limit,
-    nextOffset:
-      parsed.offset + parsed.limit < rows.length
-        ? parsed.offset + parsed.limit
-        : null,
-    items: rows
-      .slice(parsed.offset, parsed.offset + parsed.limit)
-      .map(({ row, date, account, category, type }) => ({
-        id: Number(row.id),
-        account,
-        category,
-        name: String(row.name || "").slice(0, 200),
-        date,
-        amount: decimalText(money(row.nominal)),
-        direction: type === 1 ? ("income" as const) : ("expense" as const),
-      })),
+    total,
+    offset,
+    limit,
+    nextOffset: offset + limit < total ? offset + limit : null,
+    items: items.map(({ row, date, account, category, type }) => ({
+      id: Number(row.id),
+      account,
+      category,
+      name: String(row.name || "").slice(0, 200),
+      date,
+      amount: decimalText(money(row.nominal)),
+      direction: type === 1 ? ("income" as const) : ("expense" as const),
+    })),
   };
 }
 
