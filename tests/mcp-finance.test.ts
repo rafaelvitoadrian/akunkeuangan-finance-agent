@@ -173,3 +173,11 @@ test("missing MCP read permission prevents transaction access and an incomplete 
   );
   assert.equal(calls, 1);
 });
+
+test("Rust 406 is a permission denial, not a backend outage", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => Response.json({ response: "Denied" }, { status: 406 });
+  const client = createMcpFinanceClient({ target: "https://fixture.invalid", token: "fixture", resource: "r", principal: "p" }, AbortSignal.timeout(5000));
+  await assert.rejects(client.accounts(), { status: 403, code: "MCP_PERMISSION_DENIED" });
+});

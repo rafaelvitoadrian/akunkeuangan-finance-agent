@@ -153,3 +153,22 @@ test("streamed input is byte-bounded and rate limits are isolated by resource", 
   await limiter("b");
   await assert.rejects(limiter("a"), (error: any) => error.status === 429);
 });
+
+test("Pages and Rust API are allowed together in the deployed Worker configuration", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { vars } = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+  const api = "https://api-ifintrack.rafaelvito.online";
+  assert.equal(allowedTarget(api, vars), api);
+  checkOrigin(new Request("https://worker.invalid/__akun/agent/chat", {
+    headers: { Origin: "https://fintrack-new-gen.pages.dev" },
+  }), vars);
+});
+
+test("Rust session checks distinguish revoked sessions, denied permissions and throttling", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  for (const [status, code] of [[401, "INVALID_SESSION"], [406, "MCP_PERMISSION_DENIED"], [429, "AUTH_RATE_LIMIT"]] as const) {
+    globalThis.fetch = async () => Response.json({ response: "rejected" }, { status });
+    await assert.rejects(verifySession("https://fixture.invalid", "test", signal()), { code });
+  }
+});

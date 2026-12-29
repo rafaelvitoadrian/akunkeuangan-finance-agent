@@ -19,7 +19,7 @@ const env = {
   AGENT_ENABLED: process.env.AGENT_ENABLED || "true",
   AGENT_ALLOWED_BACKENDS:
     process.env.AGENT_ALLOWED_BACKENDS ||
-    "https://dev-ifintrack.rafaelvito.online,http://127.0.0.1:9090,http://192.168.100.210:9090",
+    "https://api-ifintrack.rafaelvito.online,http://127.0.0.1:9091,https://dev-ifintrack.rafaelvito.online,http://127.0.0.1:9090,http://192.168.100.210:9090",
   AGENT_ALLOWED_ORIGINS:
     process.env.AGENT_ALLOWED_ORIGINS ||
     "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3000",

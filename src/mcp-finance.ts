@@ -184,7 +184,7 @@ function fetchFinance(session: FinanceSession, signal: AbortSignal) {
             "INVALID_SESSION",
             "Sesi berakhir. Silakan login kembali.",
           );
-        if (response.status === 403)
+        if (response.status === 403 || response.status === 406)
           throw new AgentError(
             403,
             "MCP_PERMISSION_DENIED",

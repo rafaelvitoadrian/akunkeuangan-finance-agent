@@ -66,6 +66,10 @@ export async function verifySession(
     return { target, token, principal, resource };
   } catch (error: any) {
     if (error instanceof AgentError) throw error;
+    if (error?.status === 429)
+      throw new AgentError(429, "AUTH_RATE_LIMIT", "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.");
+    if (error?.status === 406)
+      throw new AgentError(403, "MCP_PERMISSION_DENIED", "Izin akses ke server keuangan ditolak.");
     if ([401, 403].includes(error?.status))
       throw new AgentError(
         401,
@@ -91,8 +95,12 @@ export function createFinanceClient(
       return await operation();
     } catch (error: any) {
       if (error instanceof AgentError) throw error;
+      if ([403, 406].includes(error?.status))
+        throw new AgentError(403, "MCP_PERMISSION_DENIED", "Sesi ini tidak memiliki izin untuk membaca data tersebut.");
+      if (error?.status === 429)
+        throw new AgentError(429, "MCP_RATE_LIMIT", "Terlalu banyak permintaan. Coba lagi nanti.");
       throw new AgentError(
-        [401, 403].includes(error?.status) ? 401 : 503,
+        error?.status === 401 ? 401 : 503,
         "DATA_UNAVAILABLE",
         "Data belum dapat dibaca. Periksa sesi atau coba kembali; total belum dapat dipastikan.",
       );
