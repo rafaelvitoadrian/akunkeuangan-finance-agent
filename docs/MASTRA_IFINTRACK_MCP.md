@@ -90,3 +90,18 @@ Token tetap berada di memori permintaan Worker dan header ke origin backend sesi
 - Worker UI `akunkeuangan-web-react` versi `f28e076b-1923-44cb-a095-6a3a5017fc90`.
 - Domain aplikasi dan aset build baru merespons HTTP 200. Endpoint config mengembalikan `dataProvider: ifintrack-mcp` pada Worker langsung dan melalui domain aplikasi. Permintaan riwayat tanpa sesi mendapat HTTP 401.
 - Login pada backend default `https://api-fintrack.rafaelvito.online` merespons HTTP 404 saat diuji. Karena itu, penggunaan data nyata dengan sesi produksi belum dapat diverifikasi. Pengujian autentikasi dan tool lengkap memakai fixture lokal.
+
+## Catat cepat
+
+`POST /quick-entry` dengan `{"accountId": 1, "text": "kopi 25 ribu, parkir 5 ribu"}` mengembalikan daftar untuk ditinjau:
+
+```json
+{"items":[{"name":"Kopi","amount":25000,"type":2,"categoryId":12,"date":"2026-10-03"}]}
+```
+
+- Endpoint ini **tidak menyimpan apa pun**. Aplikasi menampilkan daftarnya, lalu menyimpan yang disetujui pengguna ke backend dengan sesi pengguna itu.
+- Perlu izin Initiate pada AI Chatbot dan Transaction, serta View pada AkunKeuangan dan Category. Permintaan ikut dihitung dalam batas harian.
+- `type` 1 = pemasukan, 2 = pengeluaran. `categoryId` hanya berisi kategori kantong itu dengan arah yang sama; selain itu `null`. Maksimal 20 transaksi per permintaan.
+- `QUICK_ENTRY_EMPTY` (422) berarti tidak ada nominal yang terbaca; `QUICK_ENTRY_UNREADABLE` (502) berarti model tidak menjawab dengan format yang diminta.
+
+Transfer antar kantong dari backend tidak dihitung sebagai pemasukan atau pengeluaran dalam total Tebby.

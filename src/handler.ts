@@ -37,6 +37,7 @@ import {
   readPermissions,
   type Permissions,
 } from "./access.js";
+import { quickEntry } from "./quick-entry.js";
 import type { ResolveIdentity } from "./identity.js";
 import type { ModelHealth } from "./health.js";
 import { positiveSetting } from "./config.js";
@@ -350,6 +351,24 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
           actions: dependencies.actions,
           approvalMode: approvalMode(thread.metadata?.approvalMode),
         });
+      }
+      if (path === "/quick-entry" && request.method === "POST") {
+        phase = "quick-entry";
+        return json(
+          await quickEntry({
+            request,
+            permissions,
+            client: (dependencies.client || createMcpFinanceClient)(
+              session,
+              signal,
+              { permissions },
+            ),
+            ask: runtime.ask,
+            count: async () => dependencies.dailyLimit?.(session.resource),
+            timezone: env.AGENT_TIMEZONE || "Asia/Jakarta",
+            signal,
+          }),
+        );
       }
       if (path !== "/chat" || request.method !== "POST")
         throw new AgentError(404, "NOT_FOUND", "Endpoint tidak ditemukan.");

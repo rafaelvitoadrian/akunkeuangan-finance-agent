@@ -208,6 +208,37 @@ export function createRuntime(
       );
     }
   };
+  /** One complete answer without tools, history or anything stored. */
+  const ask = async (system: string, text: string, signal: AbortSignal) => {
+    let streamError: unknown;
+    const response = streamText({
+      model: chatModel,
+      system,
+      prompt: text,
+      maxOutputTokens: MAX_ANSWER_TOKENS,
+      maxRetries: 0,
+      abortSignal: signal,
+      onError: ({ error }) => {
+        streamError = error;
+      },
+    });
+    try {
+      const result = await response.text;
+      const reason = await response.finishReason;
+      if (streamError) throw streamError;
+      if (reason === "length" || reason === "error")
+        throw new Error("Incomplete answer");
+      return result;
+    } catch (failure) {
+      const cause = streamError ?? failure;
+      throw new AgentError(
+        502,
+        `QUICK_ENTRY_${diagnose(cause).code}`,
+        "Layanan AI belum dapat membaca catatan ini. Coba lagi sebentar lagi, atau catat manual.",
+        { cause },
+      );
+    }
+  };
   /** Rejects unless a model really answers, like a chat would. */
   const probeModel = async (signal: AbortSignal) => {
     let streamError: unknown;
@@ -232,6 +263,7 @@ export function createRuntime(
     storage,
     ready: storage.init(),
     readImage,
+    ask,
     probeModel,
   };
 }

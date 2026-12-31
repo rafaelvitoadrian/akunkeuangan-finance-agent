@@ -405,6 +405,7 @@ export function createMcpFinanceClient(
         ...(transaction.category?.id == null
           ? {}
           : { category: { id: readId(transaction.category.id) } }),
+        ...(record(row.transfer) && { transfer: true as const }),
       };
     });
     return { rows: items, total };
