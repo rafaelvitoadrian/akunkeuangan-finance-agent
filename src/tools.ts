@@ -344,12 +344,15 @@ async function rowTotals(
 ) {
   const { rows, scope } = await readRows(client, input, timezone);
   return {
-    entries: rows.map(({ row, type, category }) => ({
-      type,
-      category,
-      amount: money(row.nominal),
-      count: 1,
-    })),
+    entries: rows
+      // The server's reports leave transfers out as well.
+      .filter(({ row }) => !row.transfer)
+      .map(({ row, type, category }) => ({
+        type,
+        category,
+        amount: money(row.nominal),
+        count: 1,
+      })),
     scope,
   };
 }

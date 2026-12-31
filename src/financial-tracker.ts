@@ -20,6 +20,8 @@ export type Transaction = {
   description?: string;
   transactionDate: unknown;
   category?: { id?: number };
+  /** One side of a move between the user's own accounts: no income or expense. */
+  transfer?: true;
 };
 export interface FinanceClient {
   /** Most accounts one analysis may read; hosting limits differ. */
