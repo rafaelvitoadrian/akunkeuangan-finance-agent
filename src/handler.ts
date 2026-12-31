@@ -43,6 +43,7 @@ import type { ModelHealth } from "./health.js";
 import { positiveSetting } from "./config.js";
 import type { FinanceRuntime } from "./runtime.js";
 import { agentEvent, diagnose } from "./diagnostics.js";
+import { record, watchRequest, type RequestWatch } from "./telemetry.js";
 import {
   claimTaskContinuation,
   verifiedActionContext,
@@ -86,13 +87,18 @@ type Dependencies = {
   actions?: FinanceActionStore;
   attachments?: AttachmentStore;
   readImage?: ImageReader;
+  /** Lets background work outlive the response, where the platform needs that. */
+  waitUntil?: (work: Promise<unknown>) => void;
 };
 
 const HEALTH_TIMEOUT_MS = 45_000;
 
 export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
-  const handle = async (request: Request): Promise<Response> => {
-    const traceId = crypto.randomUUID();
+  const handle = async (
+    request: Request,
+    traceId: string,
+    watch: RequestWatch,
+  ): Promise<Response> => {
     const diagnostics = env.AGENT_DIAGNOSTICS === "true";
     let phase = "origin";
     agentEvent(diagnostics, traceId, "request.started", phase);
@@ -594,6 +600,7 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
             "provider-or-tool",
             error,
           );
+          watch.failed("provider-or-tool", error);
           const message =
             details.known?.message ||
             (details.code === "AGENT_TIMEOUT"
@@ -627,6 +634,7 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
                     chunk.type === "abort" &&
                     signal.reason?.name === "TimeoutError"
                   ) {
+                    watch.failed("provider-or-tool", signal.reason);
                     controller.enqueue({
                       type: "error",
                       errorText: `Analisis mencapai batas waktu 5 menit. Coba lagi atau persempit periode/rekening. Referensi: ${traceId}`,
@@ -675,6 +683,7 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
               "memory.markdown",
               error,
             );
+            record("memory.save_failed", { trace_id: traceId }, "ERROR");
           }
         },
       });
@@ -688,11 +697,14 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
       });
     } catch (error) {
       agentEvent(diagnostics, traceId, "request.failed", phase, error);
+      watch.failed(phase, error);
       return errorResponse(error, traceId);
     }
   };
   return async (request: Request): Promise<Response> => {
-    const response = await handle(request);
+    const traceId = crypto.randomUUID();
+    const watch = watchRequest(request, traceId, dependencies.waitUntil);
+    const response = watch.finish(await handle(request, traceId, watch));
     const cors = corsHeaders(request, env);
     if (!cors) return response;
     const headers = new Headers(response.headers);

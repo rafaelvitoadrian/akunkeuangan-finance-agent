@@ -9,6 +9,7 @@ import { documentTools } from "./attachments.js";
 import { streamText, wrapLanguageModel } from "ai";
 import { AgentError } from "./errors.js";
 import { agentEvent, diagnose } from "./diagnostics.js";
+import { record } from "./telemetry.js";
 import { retryFetch } from "./retry.js";
 import {
   AGENT_REQUEST_TIMEOUT_MS,
@@ -98,6 +99,7 @@ export function withFallback(main: any, spare: any) {
         } catch (error) {
           if (params.abortSignal?.aborted) throw error;
           agentEvent(true, "model", "model.fallback", "provider", error);
+          record("model.fallback", { code: diagnose(error).code }, "WARN");
           return spare.doStream(params);
         }
       },

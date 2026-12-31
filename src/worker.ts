@@ -5,14 +5,14 @@ import { createRuntime } from "./runtime.js";
 import type { FinanceRuntime } from "./runtime.js";
 import type { AgentEnv } from "./security.js";
 import { databaseServices } from "./services.js";
+import { configureTelemetry } from "./telemetry.js";
 import { deleteOldConversations } from "./retention.js";
 
 type WorkerEnv = AgentEnv & { DB: D1Database };
 let current:
   { db: D1Database; config: string; runtime: FinanceRuntime } | undefined;
 let stores:
-  | { db: D1Database; services: ReturnType<typeof databaseServices> }
-  | undefined;
+  { db: D1Database; services: ReturnType<typeof databaseServices> } | undefined;
 
 function openRuntime(env: WorkerEnv) {
   const model = modelConfig(env);
@@ -35,9 +35,11 @@ function openServices(env: WorkerEnv) {
 }
 
 export default {
-  fetch(request: Request, env: WorkerEnv) {
+  fetch(request: Request, env: WorkerEnv, context: ExecutionContext) {
+    configureTelemetry(env, "cloudflare");
     return createAgentHandler(env, {
       ...openServices(env),
+      waitUntil: (work) => context.waitUntil(work),
       runtime: async () => {
         const { apiKey, model, baseURL } = modelConfig(env);
         if (!apiKey || !model || !baseURL)

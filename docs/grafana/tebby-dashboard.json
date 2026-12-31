@@ -1,0 +1,776 @@
+{
+ "uid": "ifintrack-tebby",
+ "title": "iFintrack Tebby",
+ "description": "Kesehatan Tebby: jumlah pertanyaan, kecepatan, dan penyebab kegagalan. Isi percakapan tidak dikirim ke sini.",
+ "tags": [
+  "ifintrack"
+ ],
+ "timezone": "browser",
+ "editable": true,
+ "schemaVersion": 39,
+ "version": 1,
+ "refresh": "1m",
+ "time": {
+  "from": "now-24h",
+  "to": "now"
+ },
+ "graphTooltip": 1,
+ "templating": {
+  "list": [
+   {
+    "name": "logs",
+    "label": "Log",
+    "type": "datasource",
+    "query": "loki",
+    "current": {},
+    "hide": 0,
+    "refresh": 1,
+    "regex": "",
+    "multi": false,
+    "includeAll": false
+   }
+  ]
+ },
+ "annotations": {
+  "list": []
+ },
+ "panels": [
+  {
+   "type": "stat",
+   "title": "Server sendiri",
+   "description": "Tebby di Docker melapor tiap menit. Versi Cloudflare hanya tampil saat dipakai.",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 4,
+    "h": 4
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=~\"server.alive|server.started\" [3m])) or vector(0)",
+     "legendFormat": "",
+     "queryType": "instant"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "Belum ada data",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       },
+       {
+        "color": "green",
+        "value": 1
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [
+      {
+       "type": "value",
+       "options": {
+        "0": {
+         "text": "Tidak melapor",
+         "index": 0
+        }
+       }
+      },
+      {
+       "type": "range",
+       "options": {
+        "from": 1,
+        "to": null,
+        "result": {
+         "text": "Aktif",
+         "index": 1
+        }
+       }
+      }
+     ]
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "justifyMode": "auto",
+    "textMode": "value",
+    "wideLayout": true
+   },
+   "id": 1
+  },
+  {
+   "type": "stat",
+   "title": "Pertanyaan",
+   "description": "Pada rentang waktu yang dipilih.",
+   "gridPos": {
+    "x": 4,
+    "y": 0,
+    "w": 5,
+    "h": 4
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" [$__range]))",
+     "legendFormat": "",
+     "queryType": "instant"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "0",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [],
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "justifyMode": "auto",
+    "textMode": "value",
+    "wideLayout": true
+   },
+   "id": 2
+  },
+  {
+   "type": "stat",
+   "title": "Gagal dijawab",
+   "description": "Bagian pertanyaan yang berakhir dengan pesan kesalahan. Yang dihentikan atau ditolak tidak dihitung.",
+   "gridPos": {
+    "x": 9,
+    "y": 0,
+    "w": 5,
+    "h": 4
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "(sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | outcome=\"error\" | severity_text=\"ERROR\" [$__range])) or vector(0)) / sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" [$__range]))",
+     "legendFormat": "",
+     "queryType": "instant"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percentunit",
+     "noValue": "Belum ada pertanyaan",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 0.05
+       },
+       {
+        "color": "red",
+        "value": 0.2
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [],
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "justifyMode": "auto",
+    "textMode": "value",
+    "wideLayout": true
+   },
+   "id": 3
+  },
+  {
+   "type": "stat",
+   "title": "Mulai menjawab",
+   "description": "Nilai tengah waktu sampai kata pertama tampil.",
+   "gridPos": {
+    "x": 14,
+    "y": 0,
+    "w": 5,
+    "h": 4
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "quantile_over_time(0.5, {service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | first_text_ms!=\"\" | unwrap first_text_ms [$__range]) by ()",
+     "legendFormat": "",
+     "queryType": "instant"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "noValue": "Belum ada pertanyaan",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 10000
+       },
+       {
+        "color": "red",
+        "value": 25000
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [],
+     "decimals": 1
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "value",
+    "graphMode": "none",
+    "justifyMode": "auto",
+    "textMode": "value",
+    "wideLayout": true
+   },
+   "id": 4
+  },
+  {
+   "type": "stat",
+   "title": "Pindah ke model cadangan",
+   "description": "Berapa kali model utama gagal dan model cadangan dipakai.",
+   "gridPos": {
+    "x": 19,
+    "y": 0,
+    "w": 5,
+    "h": 4
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"model.fallback\" [$__range]))",
+     "legendFormat": "",
+     "queryType": "instant"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "noValue": "0",
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "text",
+        "value": null
+       }
+      ]
+     },
+     "color": {
+      "mode": "thresholds"
+     },
+     "mappings": [],
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "colorMode": "none",
+    "graphMode": "none",
+    "justifyMode": "auto",
+    "textMode": "value",
+    "wideLayout": true
+   },
+   "id": 5
+  },
+  {
+   "type": "timeseries",
+   "interval": "10m",
+   "title": "Pertanyaan menurut hasil",
+   "description": "Ditolak berarti sesi habis, tanpa izin, atau melewati batas pemakaian.",
+   "gridPos": {
+    "x": 0,
+    "y": 4,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | outcome=\"ok\" [$__interval]))",
+     "legendFormat": "Dijawab"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | outcome=\"cancelled\" [$__interval]))",
+     "legendFormat": "Dihentikan pengguna"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | outcome=\"error\" | severity_text=\"WARN\" [$__interval]))",
+     "legendFormat": "Ditolak (4xx)"
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "sum(count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | outcome=\"error\" | severity_text=\"ERROR\" [$__interval]))",
+     "legendFormat": "Gagal"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "lineWidth": 0,
+      "fillOpacity": 80,
+      "showPoints": "never",
+      "spanNulls": false,
+      "lineInterpolation": "linear",
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "barAlignment": 0
+     },
+     "color": {
+      "mode": "palette-classic"
+     },
+     "decimals": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Dijawab"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Dihentikan pengguna"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "light-blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Ditolak (4xx)"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "yellow"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Gagal"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "id": 6
+  },
+  {
+   "type": "timeseries",
+   "interval": "10m",
+   "title": "Kecepatan menjawab",
+   "description": "Nilai tengah per selang waktu.",
+   "gridPos": {
+    "x": 12,
+    "y": 4,
+    "w": 12,
+    "h": 8
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "quantile_over_time(0.5, {service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | first_text_ms!=\"\" | unwrap first_text_ms [$__interval]) by ()",
+     "legendFormat": "Kata pertama"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "quantile_over_time(0.5, {service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | route=\"/chat\" | method=\"POST\" | outcome=\"ok\" | unwrap duration_ms [$__interval]) by ()",
+     "legendFormat": "Jawaban selesai"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "showPoints": "never",
+      "spanNulls": false,
+      "lineInterpolation": "linear",
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      },
+      "barAlignment": 0
+     },
+     "color": {
+      "mode": "palette-classic"
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Kata pertama"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "light-blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Jawaban selesai"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "blue"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "id": 7
+  },
+  {
+   "type": "table",
+   "title": "Penyebab kegagalan",
+   "description": "PROVIDER_* dan AGENT_TIMEOUT berasal dari layanan model AI, MCP_* dari backend.",
+   "gridPos": {
+    "x": 0,
+    "y": 12,
+    "w": 10,
+    "h": 9
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "topk(15, sum by (code) (count_over_time({service_name=\"akunkeuangan-finance-agent\"} | event=\"request.finished\" | outcome=\"error\" | code!=\"\" [$__range])))",
+     "legendFormat": "",
+     "queryType": "instant"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "merge",
+     "options": {}
+    },
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "Time": true
+      },
+      "renameByName": {
+       "code": "Kode",
+       "Value #A": "Jumlah"
+      },
+      "indexByName": {
+       "code": 0,
+       "Value #A": 1
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Jumlah",
+        "desc": true
+       }
+      ]
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "-"
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Jumlah"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "short"
+       },
+       {
+        "id": "decimals",
+        "value": 0
+       },
+       {
+        "id": "custom.width",
+        "value": 110
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "id": 8
+  },
+  {
+   "type": "logs",
+   "title": "Kegagalan terbaru",
+   "description": "Kode trace_id sama dengan “Referensi” yang dilihat pengguna.",
+   "gridPos": {
+    "x": 10,
+    "y": 12,
+    "w": 14,
+    "h": 9
+   },
+   "datasource": {
+    "type": "loki",
+    "uid": "${logs}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "${logs}"
+     },
+     "expr": "{service_name=\"akunkeuangan-finance-agent\"} | severity_text=~\"WARN|ERROR\" | line_format \"{{.event}}  {{.route}}  {{.status}}  {{.code}}  {{.trace_id}}\"",
+     "legendFormat": ""
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "sortOrder": "Descending",
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "showLabels": false,
+    "showCommonLabels": false,
+    "prettifyLogMessage": false
+   },
+   "id": 9
+  }
+ ]
+}

@@ -22,6 +22,9 @@ services:
       AGENT_MAX_ACCOUNTS: ${AGENT_MAX_ACCOUNTS:-200}
       AGENT_TIMEZONE: ${AGENT_TIMEZONE:-Asia/Jakarta}
       AGENT_DIAGNOSTICS: ${AGENT_DIAGNOSTICS:-true}
+      # Opsional: pemantauan di Grafana, lihat docs/GRAFANA.md. Kosong = mati.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
     ports:
       # Hanya dari server itu sendiri; pasang HTTPS (Caddy/Nginx) di depannya.
       - "${TEBBY_BIND:-127.0.0.1}:${TEBBY_PORT:-4111}:4111"

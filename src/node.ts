@@ -10,6 +10,7 @@ import { modelConfig } from "./config.js";
 import { databaseServices } from "./services.js";
 import { migrateSqlite, sqliteDatabase } from "./sqlite.js";
 import { deleteOldConversations } from "./retention.js";
+import { configureTelemetry, flushTelemetry, record } from "./telemetry.js";
 
 // The repository, or /app in the image.
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -65,6 +66,12 @@ const cleanUp = () =>
   );
 void cleanUp();
 setInterval(cleanUp, 86_400_000).unref();
+
+configureTelemetry(env);
+record("server.started");
+// Grafana can warn when this stops arriving.
+setInterval(() => record("server.alive"), 60_000).unref();
+setInterval(() => void flushTelemetry(), 5_000).unref();
 
 async function respond(
   incoming: http.IncomingMessage,
@@ -124,8 +131,9 @@ for (const signal of ["SIGTERM", "SIGINT"] as const)
     stopping = true;
     // Answers in progress may finish; a stuck one must not block the restart.
     setTimeout(() => process.exit(0), 25_000).unref();
-    server.close(() => {
+    server.close(async () => {
       client.close();
+      await flushTelemetry(2_000);
       process.exit(0);
     });
     server.closeIdleConnections();
