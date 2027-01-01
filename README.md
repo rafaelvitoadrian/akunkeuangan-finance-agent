@@ -26,6 +26,7 @@ Isi konfigurasi provider di .env menggunakan AKUN_AI_CUSTOM_BASE__URL, AKUN_AI_C
 - src/attachment-*.ts dan src/attachments.ts: validasi PDF/foto, penyimpanan dan tool dokumen.
 - src/account-scope.ts: arti "semua rekening" dan pencarian nama rekening.
 - src/access.ts, src/identity.ts, src/health.ts, src/retention.ts: izin AI Chatbot, pemilik riwayat, pemeriksaan model dan penghapusan percakapan lama.
+- src/telemetry.ts: catatan kode dan durasi untuk Grafana, mati bila tidak diatur.
 - src/services.ts dan src/sqlite.ts: penyimpanan yang sama untuk D1 (Cloudflare) dan SQLite (server sendiri).
 - src/node.ts dan src/mastra/: server untuk Docker dan laptop, serta Studio.
 - Dockerfile dan docker/: image serta contoh Compose.
@@ -65,6 +66,8 @@ keep_vars mempertahankan konfigurasi remote dan secret provider. Jangan menaruh 
 | AGENT_MAX_ACCOUNTS | 40 (Docker: 200) | Rekening yang boleh dijumlahkan sekaligus |
 | AGENT_FALLBACK_MODEL | kosong | Model cadangan bila model utama gagal sebelum menjawab |
 | AGENT_FALLBACK_BASE_URL, AGENT_FALLBACK_API_KEY | provider utama | Isi bila model cadangan ada di layanan lain |
+
+Pemantauan di Grafana bersifat opsional: lihat [docs/GRAFANA.md](docs/GRAFANA.md).
 
 Chat memerlukan izin AI Chatbot: View untuk membaca riwayat, Initiate untuk mengirim pesan. Mode simpan otomatis berhenti setelah 25 perubahan per permintaan.
 

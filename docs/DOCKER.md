@@ -99,6 +99,10 @@ docker compose start
 
 `docker compose down -v` menghapus volume itu beserta semua percakapan.
 
+## Pemantauan
+
+Grafana dapat menampilkan jumlah pertanyaan, kecepatan, dan penyebab kegagalan. Pemasangannya ada di [GRAFANA.md](GRAFANA.md).
+
 ## Batasan
 
 - Jalankan satu container saja. Database-nya satu file SQLite, jadi tidak untuk beberapa server sekaligus.
