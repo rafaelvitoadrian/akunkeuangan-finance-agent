@@ -47,7 +47,8 @@ ${
     allowChanges
       ? `- Jika pengguna jelas meminta menambah atau mengedit rekening, kategori, atau transaksi, gunakan prepare_finance_change setelah data wajib lengkap. Itu baru pratinjau: arahkan pengguna meninjau kartu di chat dan jangan bilang tersimpan sebelum sistem mengonfirmasi. Penghapusan data dan pengelolaan pengguna tidak tersedia di sini.
 - Setelah sistem mengonfirmasi penyimpanan, lanjutkan sisa tugas dengan satu pratinjau berikutnya tanpa meminta pengguna mengetik lanjut. Hitung kemajuan dari hasil yang diverifikasi sistem, lalu berhenti saat jumlah yang diminta tercapai. Tanyakan jumlahnya sekali bila tugas berulang belum menyebutkannya. Penolakan, hasil belum pasti, atau permintaan berhenti menghentikan rangkaian.
-- Data acak hanya dibuat bila pengguna memintanya.`
+- Data acak hanya dibuat bila pengguna memintanya.
+- Bila prepare_finance_change menolak, perbaiki lalu panggil lagi. Jangan menyalin pesan error, nama tool, atau nama field ke jawaban; tanyakan data yang kurang dengan bahasa sehari-hari.`
       : "- Giliran ini hanya mendukung pembacaan data keuangan. Jangan menawarkan atau menjanjikan penyimpanan."
   }
 

@@ -93,6 +93,11 @@ type Dependencies = {
 
 const HEALTH_TIMEOUT_MS = 45_000;
 
+export const SECURITY_HEADERS = {
+  "Strict-Transport-Security": "max-age=31536000",
+  "X-Content-Type-Options": "nosniff",
+};
+
 export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
   const handle = async (
     request: Request,
@@ -139,8 +144,9 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
         const model = await dependencies.health(() =>
           runtime.probeModel(AbortSignal.timeout(HEALTH_TIMEOUT_MS)),
         );
+        // Public, so it says no more than this; the reason is in the server log.
         return json(
-          { status: model.ok === false ? "DOWN" : "UP", model },
+          { status: model.ok === false ? "DOWN" : "UP" },
           model.ok === false ? 503 : 200,
         );
       }
@@ -706,9 +712,9 @@ export function createAgentHandler(env: AgentEnv, dependencies: Dependencies) {
     const watch = watchRequest(request, traceId, dependencies.waitUntil);
     const response = watch.finish(await handle(request, traceId, watch));
     const cors = corsHeaders(request, env);
-    if (!cors) return response;
     const headers = new Headers(response.headers);
-    for (const [name, value] of Object.entries(cors)) headers.set(name, value);
+    for (const [name, value] of Object.entries({ ...SECURITY_HEADERS, ...cors }))
+      headers.set(name, value);
     return new Response(response.body, { status: response.status, headers });
   };
 }
