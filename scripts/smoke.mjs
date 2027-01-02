@@ -8,13 +8,13 @@ const anonymous = await get('/threads');
 assert.equal(anonymous.status,401);
 console.log('Agent enabled; anonymous history access rejected.');
 // The model is really asked. A failure is remembered for a minute, so wait it out.
-let model;
-for (let attempt = 1; attempt <= 3; attempt++) {
+let up = false;
+for (let attempt = 1; !up; attempt++) {
   const health = await get('/health');
-  ({model} = await health.json());
-  if (health.status === 200 && model?.ok) break;
-  console.log(`Model check ${attempt}: ${model?.code || health.status}`);
-  if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 65000));
+  up = health.status === 200 && (await health.json()).status === 'UP';
+  if (up || attempt === 3) break;
+  console.log(`Model check ${attempt}: ${health.status}`);
+  await new Promise((resolve) => setTimeout(resolve, 65_000));
 }
-assert(model?.ok, `The AI model does not answer (${model?.code}). Check AKUN_AI_CUSTOM_* on ${origin} and the model router.`);
+assert(up, `The AI model does not answer. Check the server log and AKUN_AI_CUSTOM_* on ${origin}.`);
 console.log('The AI model answers.');

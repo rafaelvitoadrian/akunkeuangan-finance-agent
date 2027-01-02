@@ -4,7 +4,7 @@ import { mkdirSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@libsql/client";
 import { LibSQLStore } from "@mastra/libsql";
-import { createAgentHandler } from "./handler.js";
+import { createAgentHandler, SECURITY_HEADERS } from "./handler.js";
 import { createRuntime } from "./runtime.js";
 import { modelConfig } from "./config.js";
 import { databaseServices } from "./services.js";
@@ -81,7 +81,10 @@ async function respond(
   // check in /__akun/agent/health, as restarting does not repair a provider.
   if (incoming.url === "/healthz") {
     await client.execute("SELECT 1");
-    outgoing.writeHead(200, { "Content-Type": "application/json" });
+    outgoing.writeHead(200, {
+      "Content-Type": "application/json",
+      ...SECURITY_HEADERS,
+    });
     outgoing.end('{"status":"UP"}');
     return;
   }

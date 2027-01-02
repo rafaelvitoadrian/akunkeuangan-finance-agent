@@ -1,4 +1,4 @@
-import { diagnose } from "./diagnostics.js";
+import { agentEvent, diagnose } from "./diagnostics.js";
 
 const HEALTHY_MS = 5 * 60_000;
 const FAILED_MS = 60_000;
@@ -28,6 +28,7 @@ export function d1ModelHealth(db: D1Database) {
         await probe();
       } catch (error) {
         code = diagnose(error).code;
+        agentEvent(true, "health", "model.unhealthy", "provider", error);
       }
       await db
         .prepare("UPDATE agent_model_health SET ok = ?, code = ? WHERE id = 1")

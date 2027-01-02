@@ -743,7 +743,7 @@ test("the health check reports a failing model and stays public without leaking 
   })(new Request("https://app.invalid/__akun/agent/health"));
   const body = await down.text();
   assert.equal(down.status, 503);
-  assert.match(body, /DOWN/);
+  assert.deepEqual(JSON.parse(body), { status: "DOWN" });
   assert(!body.includes("secret-key"));
 });
 

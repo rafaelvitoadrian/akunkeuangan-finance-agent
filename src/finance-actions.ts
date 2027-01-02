@@ -16,7 +16,8 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/);
 const txn = {
   name,
   description: description.optional(),
-  amount: z.number().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  // The same bounds as the backend.
+  amount: z.number().positive().max(1e13).multipleOf(0.01),
   type: direction,
   date,
   categoryId: id.nullable().optional(),
@@ -74,33 +75,27 @@ const tools = [
 ] as const;
 // Deliberately lenient: models often fill every field with a placeholder. The
 // strict schema above runs after the fields that do not belong are removed.
-const proposalInput = z.strictObject({
+// Numbers written as text and fields placed next to `arguments` are accepted too.
+const number = z.union([z.number(), z.string()]);
+const proposalInput = z.looseObject({
   tool: z.enum(tools),
   arguments: z.object({
-    accountId: z
-      .number()
-      .int()
+    accountId: number
       .nullable()
       .optional()
       .describe("ID rekening; wajib untuk semua kecuali create_account"),
-    categoryId: z
-      .number()
-      .int()
+    categoryId: number
       .nullable()
       .optional()
       .describe("Wajib untuk update_category; opsional untuk transaksi"),
-    transactionId: z
-      .number()
-      .int()
+    transactionId: number
       .nullable()
       .optional()
       .describe("Wajib untuk update_transaction"),
     name: z.string().nullable().optional().describe("Nama yang disimpan"),
     description: z.string().nullable().optional().describe("Keterangan"),
-    amount: z.number().nullable().optional().describe("Nominal transaksi"),
-    type: z
-      .number()
-      .int()
+    amount: number.nullable().optional().describe("Nominal transaksi"),
+    type: number
       .nullable()
       .optional()
       .describe("Kategori/transaksi: 1=pemasukan, 2=pengeluaran"),
@@ -109,14 +104,14 @@ const proposalInput = z.strictObject({
       .nullable()
       .optional()
       .describe("Waktu transaksi YYYY-MM-DDTHH:mm:ss"),
-    accountType: z
-      .number()
-      .int()
+    accountType: number
       .nullable()
       .optional()
       .describe("Hanya create_account; biarkan kosong bila tidak disebut"),
     externalReference: z.string().nullable().optional(),
-  }),
+  })
+    .partial()
+    .optional(),
 });
 
 const fieldNames: Record<string, string> = {
@@ -125,12 +120,27 @@ const fieldNames: Record<string, string> = {
   transactionId: "transactionId (transaksi, dari list_transactions)",
   name: "name (nama, 1-120 karakter)",
   description: "description (keterangan, maksimal 2.000 karakter)",
-  amount: "amount (nominal, angka tidak negatif)",
+  amount: "amount (nominal, lebih dari 0, maksimal 2 angka desimal)",
   type: "type (1=pemasukan, 2=pengeluaran)",
   date: "date (waktu transaksi, YYYY-MM-DDTHH:mm:ss)",
   accountType: "accountType (jenis rekening, 0-999)",
   externalReference: "externalReference (maksimal 200 karakter)",
 };
+
+const numeric = /^(accountId|categoryId|transactionId|amount|type|accountType)$/;
+
+/** Text a model sends for a number or a time. "25.000" is ambiguous and stays. */
+function normalized(key: string, value: unknown) {
+  if (typeof value !== "string") return value;
+  const text = value.trim();
+  if (numeric.test(key))
+    return /^\d{1,16}(\.\d{1,2})?$/.test(text) ? Number(text) : value;
+  if (key !== "date") return value;
+  // A day without a time is shown as noon in the preview, which the user checks.
+  return /^\d{4}-\d{2}-\d{2}$/.test(text)
+    ? `${text}T12:00`
+    : text.replace(/^(\d{4}-\d{2}-\d{2}) (?=\d{2}:)/, "$1T");
+}
 
 /** Keeps the fields the chosen change uses, or names the ones to correct. */
 export function parseChange(input: z.output<typeof proposalInput>) {
@@ -140,7 +150,9 @@ export function parseChange(input: z.output<typeof proposalInput>) {
   const allowed = definition.shape.arguments.shape as Record<string, unknown>;
   const kept: Record<string, unknown> = {};
   const ignored: string[] = [];
-  for (const [key, value] of Object.entries(input.arguments)) {
+  const { tool: _, arguments: nested, ...flat } = input as Record<string, unknown>;
+  for (const [key, given] of Object.entries({ ...flat, ...(nested as object) })) {
+    const value = normalized(key, given);
     const placeholder =
       value === undefined ||
       // null removes the category of an existing transaction.
